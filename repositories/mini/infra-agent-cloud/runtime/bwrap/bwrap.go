@@ -103,7 +103,7 @@ func (r *BwrapRuntime) Wait(ctx context.Context, handle *runtime.Execution) erro
 	if err == nil || !errors.Is(err, context.Cause(ctx)) {
 		return err
 	}
-	if stopErr := r.Stop(context.WithoutCancel(ctx), handle); stopErr != nil {
+	if stopErr := r.stop(context.WithoutCancel(ctx), handle); stopErr != nil {
 		return fmt.Errorf("stop executor: %w", errors.Join(stopErr, err))
 	}
 	return nil

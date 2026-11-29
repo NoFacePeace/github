@@ -52,8 +52,8 @@ func readBwrapChildPID(ctx context.Context, filename string, exited <-chan struc
 	}
 }
 
-// Stop 请求沙箱内的执行进程停止，宽限期后通过 cgroup 终止剩余进程。
-func (r *BwrapRuntime) Stop(ctx context.Context, handle *runtime.Execution) (err error) {
+// stop 请求沙箱内的执行进程停止，宽限期后通过 cgroup 终止剩余进程。
+func (r *BwrapRuntime) stop(ctx context.Context, handle *runtime.Execution) (err error) {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
