@@ -29,14 +29,14 @@ type Session struct {
 	Error             string
 	// CreatedAt 用于恢复扫描判断会话是否仍处于启动宽限期。
 	CreatedAt time.Time
-	// Dispatch 保存调度状态摘要，不保存提示词、执行租约或完整 Job。
+	// Dispatch 保存调度状态摘要，不保存提示词、执行租约或完整调度记录。
 	Dispatch *SessionDispatch
 }
 
 // SessionDispatch 描述本轮会话的调度进度和结果。
 type SessionDispatch struct {
 	MessageID string
-	Status    JobStatus
+	Status    RecordStatus
 	QueuedAt  time.Time
 	Deadline  time.Time
 	Error     string

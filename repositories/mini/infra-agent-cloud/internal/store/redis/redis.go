@@ -22,6 +22,9 @@ type Redis struct {
 }
 
 func NewRedis(client *redis.Client, runnerID string) Redis {
+	if runnerID == "" {
+		return Redis{client: client}
+	}
 	return Redis{
 		client:       client,
 		jobStreamKey: runnerJobsKeyPrefix + url.PathEscape(runnerID),
