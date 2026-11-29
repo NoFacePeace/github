@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"infra-agent-cloud/executor"
 	"infra-agent-cloud/protocol"
 )
 
@@ -22,7 +21,7 @@ type Store interface {
 	AckCommand(ctx context.Context, command *Command) error
 	NackCommand(ctx context.Context, command *Command, reason string) error
 	// PublishEvent 可靠回传执行事件；具体事件标识、排序和幂等协议后续补充。
-	PublishEvent(ctx context.Context, job *protocol.Job, event Event) error
+	PublishEvent(ctx context.Context, event *protocol.Event) error
 }
 
 type CommandType string
@@ -40,22 +39,4 @@ type Command struct {
 	SessionID      string
 	ExecutionToken string
 	ExpiresAt      time.Time
-}
-
-type EventType string
-
-const (
-	EventTypeStarted   EventType = "started"
-	EventTypeOutput    EventType = "output"
-	EventTypeCompleted EventType = "completed"
-	EventTypeFailed    EventType = "failed"
-	EventTypeStopped   EventType = "stopped"
-)
-
-// Event 是向 Server 回传的执行事件，关联信息由 Job 提供。
-type Event struct {
-	Type   EventType
-	Error  string
-	Output *executor.Event
-	Result *executor.Result
 }

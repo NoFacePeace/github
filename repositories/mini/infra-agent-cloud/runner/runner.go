@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -24,21 +23,20 @@ type Runner struct {
 	active    map[string]*activeExecution
 }
 
-// activeExecution 记录本轮执行的归属和取消入口，关闭 done 表示已完成收尾。
-type activeExecution struct {
-	job    *protocol.Job
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
 // New 根据配置创建 Runner。
 func New(cfg Config, client Client, store Store, executionRuntime runtime.Runtime) *Runner {
-	defaultHeartbeat := DefaultConfig().Heartbeat
+	defaults := DefaultConfig()
 	if cfg.Heartbeat.Interval <= 0 {
-		cfg.Heartbeat.Interval = defaultHeartbeat.Interval
+		cfg.Heartbeat.Interval = defaults.Heartbeat.Interval
 	}
 	if cfg.Heartbeat.TTL <= 0 {
-		cfg.Heartbeat.TTL = defaultHeartbeat.TTL
+		cfg.Heartbeat.TTL = defaults.Heartbeat.TTL
+	}
+	if cfg.Lifecycle.ShutdownTimeout <= 0 {
+		cfg.Lifecycle.ShutdownTimeout = defaults.Lifecycle.ShutdownTimeout
+	}
+	if cfg.Lease.MaxRetryDelay <= 0 {
+		cfg.Lease.MaxRetryDelay = defaults.Lease.MaxRetryDelay
 	}
 	cfg.Engines = append([]string(nil), cfg.Engines...)
 	cfg.Capacity = max(1, cfg.Capacity)
@@ -75,7 +73,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}()
 	defer func() {
 		<-jobsDone
-		shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), r.config.Lifecycle.ShutdownTimeout)
 		defer stop()
 		if err := r.stopExecutions(shutdownCtx); err != nil {
 			slog.Error("Failed to stop active executions", "error", err)
@@ -95,31 +93,6 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				slog.Error("Failed to publish runner heartbeat", "runnerID", r.heartbeat.RunnerID, "error", err)
 			}
-		}
-	}
-}
-
-func (r *Runner) consumeJobs(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		job, entryID, err := r.store.ClaimJob(ctx)
-		if err != nil {
-			slog.Error("Failed to claim runner job", "error", err)
-			continue
-		}
-		if job == nil {
-			continue
-		}
-		if err := r.handleJob(ctx, job); err != nil {
-			slog.Error("Failed to handle runner job", "error", err)
-		}
-		if err := r.store.AckJob(ctx, entryID); err != nil {
-			slog.Error("Failed to acknowledge runner job", "error", err)
 		}
 	}
 }
@@ -158,119 +131,4 @@ func (r *Runner) handleCommand(ctx context.Context, command *Command) error {
 		return r.stopExecution(ctx, command)
 	}
 	return errors.New("unsupported runner command")
-}
-
-func (r *Runner) handleJob(ctx context.Context, job *protocol.Job) error {
-	if job.MessageID == "" || job.TaskID == "" || job.SessionID == "" ||
-		job.RunnerID == "" || job.RunnerID != r.heartbeat.RunnerID || job.LeaseID == "" {
-		return r.publishJobFailure(ctx, job, errors.New("invalid runner job identity"))
-	}
-	executionCtx, cancel := context.WithCancel(ctx)
-	unregister, err := r.registerExecution(job, cancel)
-	if err != nil {
-		cancel()
-		return r.publishJobFailure(ctx, job, err)
-	}
-	if unregister == nil {
-		cancel()
-		return nil
-	}
-	background := false
-	var stopRenewal func()
-	finish := func() {
-		cancel()
-		if stopRenewal != nil {
-			stopRenewal()
-		}
-		unregister()
-	}
-	defer func() {
-		if !background {
-			finish()
-		}
-	}()
-	stopRenewal, err = r.startExecutionRenewal(executionCtx, job, cancel)
-	if err != nil {
-		return r.publishJobFailure(executionCtx, job, err)
-	}
-	complete, err := r.startExecution(executionCtx, job)
-	if err != nil || complete == nil {
-		return err
-	}
-
-	// 启动成功后把收尾交给后台，消费循环可以确认消息并领取下一条。
-	go func() {
-		defer finish()
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("Execution panicked", "executionID", job.MessageID, "panic", recovered, "stack", string(debug.Stack()))
-			}
-		}()
-		if err := complete(); err != nil {
-			slog.Error("Failed to finish execution", "executionID", job.MessageID, "error", err)
-		}
-	}()
-	background = true
-	return nil
-}
-
-func (r *Runner) registerExecution(job *protocol.Job, cancel context.CancelFunc) (func(), error) {
-	r.activeMu.Lock()
-	defer r.activeMu.Unlock()
-	if active := r.active[job.SessionID]; active != nil &&
-		active.job.MessageID == job.MessageID && active.job.TaskID == job.TaskID &&
-		active.job.LeaseID == job.LeaseID {
-		// 重投沿用已经启动的执行，消费循环可以再次确认同一条消息。
-		return nil, nil
-	}
-	for _, active := range r.active {
-		if active.job.TaskID == job.TaskID || active.job.SessionID == job.SessionID {
-			return nil, errors.New("task or session is already executing")
-		}
-	}
-	if len(r.active) >= r.heartbeat.Capacity {
-		return nil, errors.New("runner capacity exhausted")
-	}
-	active := &activeExecution{job: job, cancel: cancel, done: make(chan struct{})}
-	r.active[job.SessionID] = active
-	return func() {
-		r.activeMu.Lock()
-		defer r.activeMu.Unlock()
-		delete(r.active, job.SessionID)
-		close(active.done)
-	}, nil
-}
-
-func (r *Runner) stopExecution(ctx context.Context, command *Command) error {
-	r.activeMu.Lock()
-	active := r.active[command.SessionID]
-	r.activeMu.Unlock()
-	if active == nil || active.job.TaskID != command.TaskID || active.job.LeaseID != command.ExecutionToken {
-		return nil
-	}
-	active.cancel()
-	select {
-	case <-active.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (r *Runner) stopExecutions(ctx context.Context) error {
-	r.activeMu.Lock()
-	active := make([]*activeExecution, 0, len(r.active))
-	for _, execution := range r.active {
-		execution.cancel()
-		active = append(active, execution)
-	}
-	r.activeMu.Unlock()
-	for _, execution := range active {
-		select {
-		case <-execution.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
 }

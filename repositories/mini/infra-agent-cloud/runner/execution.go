@@ -16,7 +16,10 @@ import (
 	"infra-agent-cloud/runtime"
 )
 
-func (r *Runner) startExecution(ctx context.Context, job *protocol.Job) (func() error, error) {
+type executionEventPublisher func(ctx context.Context, kind protocol.EventType, payload protocol.EventPayload, cause error) error
+
+// startExecution 只在 Executor 启动成功时返回非空的收尾函数。
+func (r *Runner) startExecution(ctx context.Context, job *protocol.Job, secrets *executor.Secrets, publish executionEventPublisher) (func() error, error) {
 	spec := &executor.Spec{
 		SchemaVersion:   "1",
 		ExecutionID:     job.MessageID,
@@ -27,52 +30,43 @@ func (r *Runner) startExecution(ctx context.Context, job *protocol.Job) (func() 
 		ResumeSessionID: job.ExecutorSessionID,
 		Config:          executor.Config{Model: job.Model, SystemPrompt: job.SystemPrompt},
 	}
-	secrets, err := r.client.ClaimSecrets(ctx, job)
-	if err != nil && ctx.Err() == nil {
-		return nil, r.publishJobFailure(ctx, job, fmt.Errorf("claim execution secrets: %w", err))
-	}
-
-	event := Event{Type: EventTypeStopped}
+	kind := protocol.EventTypeStopped
+	var cause error
 	if ctx.Err() == nil {
 		handle, err := r.runtime.Start(ctx, spec, secrets)
 		switch {
 		case err == nil:
 			return func() error {
-				event, err := r.consumeExecution(ctx, job, spec, handle)
+				event, err := r.consumeExecution(ctx, job, spec, handle, publish)
 				if err != nil {
-					return errors.Join(err, r.publishTerminal(ctx, job, Event{Type: EventTypeFailed, Error: err.Error()}))
+					return errors.Join(err, publish(ctx, protocol.EventTypeFailed, protocol.EventPayload{}, err))
 				}
-				return r.publishTerminal(ctx, job, event)
+				var terminalErr error
+				if event.Error != "" {
+					terminalErr = errors.New(event.Error)
+				}
+				return publish(ctx, event.Type, event.Payload, terminalErr)
 			}, nil
 		case ctx.Err() == nil:
-			event = Event{Type: EventTypeFailed, Error: err.Error()}
+			kind = protocol.EventTypeFailed
+			cause = err
 		}
 	}
-	return nil, r.publishTerminal(ctx, job, event)
-}
-
-func (r *Runner) publishJobFailure(ctx context.Context, job *protocol.Job, cause error) error {
-	return r.publishTerminal(ctx, job, Event{Type: EventTypeFailed, Error: cause.Error()})
-}
-
-func (r *Runner) publishTerminal(ctx context.Context, job *protocol.Job, event Event) error {
-	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return r.store.PublishEvent(finalCtx, job, event)
+	return nil, publish(ctx, kind, protocol.EventPayload{}, cause)
 }
 
 type executionOutput struct {
-	terminal   Event
+	terminal   protocol.Event
 	err        error
 	publishErr error
 }
 
-func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *executor.Spec, handle *runtime.Execution) (Event, error) {
+func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *executor.Spec, handle *runtime.Execution, publish executionEventPublisher) (protocol.Event, error) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stdout := make(chan executionOutput, 1)
 	go func() {
-		output := r.readExecutionEvents(waitCtx, job, spec, handle.Stdout)
+		output := r.readExecutionEvents(waitCtx, spec, handle.Stdout, publish)
 		stdout <- output
 		if output.err != nil || output.publishErr != nil {
 			cancel()
@@ -95,7 +89,7 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 		stop()
 		if waitErr != nil {
 			closeExecutionOutput(handle)
-			return Event{}, fmt.Errorf("stop executor: %w", errors.Join(stopErr, waitErr))
+			return protocol.Event{}, fmt.Errorf("stop executor: %w", errors.Join(stopErr, waitErr))
 		}
 		if stopErr != nil {
 			slog.Warn("Executor exited after a stop error", "executionID", job.MessageID, "error", stopErr)
@@ -118,33 +112,36 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 		stderrErr = errors.New("executor stderr did not close")
 	}
 	if err := r.runtime.Destroy(cleanupCtx, handle); err != nil {
-		return Event{}, fmt.Errorf("destroy execution: %w", errors.Join(err, output.publishErr))
+		return protocol.Event{}, fmt.Errorf("destroy execution: %w", errors.Join(err, output.publishErr))
 	}
 	if stderrErr != nil {
 		slog.Warn("Failed to drain executor stderr", "executionID", job.MessageID, "error", stderrErr)
 	}
 	if output.publishErr != nil {
-		return Event{}, output.publishErr
+		return protocol.Event{}, output.publishErr
 	}
-	if output.err == nil && output.terminal.Type == EventTypeCompleted && exitCode == 0 {
+	if output.err == nil && output.terminal.Type == protocol.EventTypeCompleted && exitCode == 0 {
 		return output.terminal, nil
 	}
 	if ctx.Err() != nil {
-		if output.terminal.Type == EventTypeStopped {
+		if output.terminal.Type == protocol.EventTypeStopped {
 			return output.terminal, nil
 		}
-		return Event{Type: EventTypeStopped}, nil
+		return protocol.Event{Type: protocol.EventTypeStopped}, nil
 	}
 	if output.err != nil {
-		return Event{Type: EventTypeFailed, Error: output.err.Error()}, nil
+		return protocol.Event{Type: protocol.EventTypeFailed, Error: output.err.Error()}, nil
 	}
-	if output.terminal.Type == EventTypeCompleted {
-		return Event{Type: EventTypeFailed, Error: fmt.Sprintf("executor exited with code %d after reporting completion", exitCode)}, nil
+	if output.terminal.Type == protocol.EventTypeCompleted {
+		return protocol.Event{
+			Type:  protocol.EventTypeFailed,
+			Error: fmt.Sprintf("executor exited with code %d after reporting completion", exitCode),
+		}, nil
 	}
 	return output.terminal, nil
 }
 
-func (r *Runner) readExecutionEvents(ctx context.Context, job *protocol.Job, spec *executor.Spec, stream io.Reader) (output executionOutput) {
+func (r *Runner) readExecutionEvents(ctx context.Context, spec *executor.Spec, stream io.Reader, publish executionEventPublisher) (output executionOutput) {
 	reader := bufio.NewReader(stream)
 	for seq := int64(1); ; seq++ {
 		line, err := reader.ReadBytes('\n')
@@ -170,20 +167,20 @@ func (r *Runner) readExecutionEvents(ctx context.Context, job *protocol.Job, spe
 		switch event.Type {
 		case executor.EventTypeCompleted, executor.EventTypeFailed, executor.EventTypeStopped:
 			result, err := json.Marshal(event.Payload["result"])
-			final := Event{Type: EventType(event.Type), Output: &event}
-			if err != nil || json.Unmarshal(result, &final.Result) != nil || final.Result == nil {
+			final := protocol.Event{Type: protocol.EventType(event.Type), Payload: protocol.EventPayload{Output: &event}}
+			if err != nil || json.Unmarshal(result, &final.Payload.Result) != nil || final.Payload.Result == nil {
 				output.err = errors.New("invalid executor terminal result")
 				return output
 			}
-			final.Error = final.Result.Error
+			final.Error = final.Payload.Result.Error
 			output.terminal = final
 		default:
-			kind := EventTypeOutput
+			kind := protocol.EventTypeOutput
 			if event.Type == executor.EventTypeStarted {
-				kind = EventTypeStarted
+				kind = protocol.EventTypeStarted
 			}
 			if ctx.Err() == nil {
-				if err := r.store.PublishEvent(ctx, job, Event{Type: kind, Output: &event}); err != nil && ctx.Err() == nil {
+				if err := publish(ctx, kind, protocol.EventPayload{Output: &event}, nil); err != nil && ctx.Err() == nil {
 					output.publishErr = fmt.Errorf("publish executor event: %w", err)
 					return output
 				}
@@ -198,4 +195,61 @@ func closeExecutionOutput(handle *runtime.Execution) {
 			_ = closer.Close()
 		}
 	}
+}
+
+// activeExecution 记录本轮执行的归属和取消入口，关闭 done 表示已完成收尾。
+type activeExecution struct {
+	job    *protocol.Job
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *Runner) registerExecution(job *protocol.Job, cancel context.CancelFunc) (func(), error) {
+	r.activeMu.Lock()
+	defer r.activeMu.Unlock()
+	if _, exists := r.active[job.SessionID]; exists {
+		return nil, errors.New("session is already executing")
+	}
+	active := &activeExecution{job: job, cancel: cancel, done: make(chan struct{})}
+	r.active[job.SessionID] = active
+	return func() {
+		r.activeMu.Lock()
+		defer r.activeMu.Unlock()
+		delete(r.active, job.SessionID)
+		close(active.done)
+	}, nil
+}
+
+func (r *Runner) stopExecution(ctx context.Context, command *Command) error {
+	r.activeMu.Lock()
+	active := r.active[command.SessionID]
+	r.activeMu.Unlock()
+	if active == nil || active.job.TaskID != command.TaskID || active.job.LeaseID != command.ExecutionToken {
+		return nil
+	}
+	active.cancel()
+	select {
+	case <-active.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Runner) stopExecutions(ctx context.Context) error {
+	r.activeMu.Lock()
+	active := make([]*activeExecution, 0, len(r.active))
+	for _, execution := range r.active {
+		execution.cancel()
+		active = append(active, execution)
+	}
+	r.activeMu.Unlock()
+	for _, execution := range active {
+		select {
+		case <-execution.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
