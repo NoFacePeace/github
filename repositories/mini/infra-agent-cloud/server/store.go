@@ -2,17 +2,9 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/url"
-	"strconv"
 	"time"
 
 	"infra-agent-cloud/protocol"
-
-	"github.com/redis/go-redis/v9"
 )
 
 // Store 定义任务创建流程所需的数据存取接口。
@@ -64,52 +56,52 @@ type Store interface {
 	EnqueueRecord(ctx context.Context, record *Record) error
 	// ListPendingSessionIDs 按入队顺序返回待调度的 Session ID。
 	ListPendingSessionIDs(ctx context.Context) ([]string, error)
-	// ClaimRecord 获取指定记录的独立调度锁，未获取到时返回空 token 和 nil。
+	// ClaimRecord 获取调度租约并返回租约 ID 和到期时间，已被占用时返回空 ID、零时间和 nil。
 	// ttl 仅控制调度锁的有效期。
-	ClaimRecord(ctx context.Context, sessionID string, ttl time.Duration) (string, error)
+	ClaimRecord(ctx context.Context, sessionID string, ttl time.Duration) (leaseID string, expiresAt time.Time, err error)
 	// GetRecord 按 SessionID 查询最新调度记录，包含调度状态和执行归属；不存在时返回 nil, nil。
 	// 调度流程先获取锁再读取，其他查询场景无需获取调度锁。
 	GetRecord(ctx context.Context, sessionID string) (*Record, error)
-	// SaveRecord 校验独立调度锁的 token 后保存完整调度记录，状态由调用方设置。
+	// SaveRecord 校验调度租约 ID 后保存完整调度记录，状态由调用方设置。
 	// 准备完成时将状态设为 dispatching，并保存固定消息，供后续投递重试复用。
-	// 保存成功返回 true；锁不存在或 token 不匹配返回 false, nil，不覆盖记录。
+	// 保存成功返回 true；锁不存在或租约 ID 不匹配返回 false, nil，不覆盖记录。
 	// 不修改执行租约、Session 或待调度集合，也不释放调度锁。
-	SaveRecord(ctx context.Context, record *Record, claimToken string) (bool, error)
-	// CancelQueuedJob 原子将 queued 改为 cancelled，并删除调度锁，阻止旧调度器继续保存。
+	SaveRecord(ctx context.Context, record *Record, leaseID string) (bool, error)
+	// CancelQueuedRecord 原子将 queued 改为 cancelled，并删除调度锁，阻止旧调度器继续保存。
 	// 已 cancelled 返回 true；记录不存在或已进入其他状态返回 false，不覆盖其状态。
 	// 保留调度记录和 pending 成员，由业务同步及确认流程完成收尾；不释放执行租约或容量。
-	CancelQueuedJob(ctx context.Context, sessionID string) (bool, error)
-	// AcknowledgeJobDispatch 校验调度锁 token，确认调度记录为 dispatched、failed 或 cancelled 后，
+	CancelQueuedRecord(ctx context.Context, sessionID string) (bool, error)
+	// AcknowledgeRecord 校验调度租约 ID，确认调度记录为 dispatched、failed 或 cancelled 后，
 	// 从待调度集合移除 SessionID，并将调度记录保留 24 小时；重复确认可安全重试。
 	// 锁失效、记录不存在或状态不符返回 false, nil；不释放执行租约、容量或调度锁。
-	AcknowledgeJobDispatch(ctx context.Context, sessionID, claimToken string) (bool, error)
-	// RenewRecordClaim 校验独立调度锁的 token 后按 ttl 续期，锁失效时返回 false, nil。
-	RenewRecordClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error)
-	// ReleaseJobClaim 仅删除 token 匹配的调度锁，锁不存在或已换持有者时不删除。
-	ReleaseJobClaim(ctx context.Context, sessionID, token string) error
-	// FailJob 在同一事务中校验领取 token 和有效期，将调度记录及对应 Session 标记为失败并保存原因。
+	AcknowledgeRecord(ctx context.Context, sessionID, leaseID string) (bool, error)
+	// RenewRecordClaim 校验调度租约 ID 后按 ttl 续期，锁失效时返回 false, nil。
+	RenewRecordClaim(ctx context.Context, sessionID, leaseID string, ttl time.Duration) (bool, error)
+	// ReleaseRecordClaim 仅删除租约 ID 匹配的调度锁，锁不存在或已换持有者时不删除。
+	ReleaseRecordClaim(ctx context.Context, sessionID, leaseID string) error
+	// FailJob 在同一事务中校验调度租约 ID 和有效期，将调度记录及对应 Session 标记为失败并保存原因。
 	// 同时清除领取信息，使记录不再参与调度；不得覆盖已结束的 Session 状态。
 	// 成功返回 true, nil；领取失效或 记录已结束调度时返回 false, nil；存储异常返回错误。
-	FailJob(ctx context.Context, sessionID, claimToken, reason string) (bool, error)
+	FailJob(ctx context.Context, sessionID, leaseID, reason string) (bool, error)
 	// GetExecutionLease 查询 Session 当前的执行租约，不存在时返回 nil, nil。
 	GetExecutionLease(ctx context.Context, sessionID string) (*ExecutionLease, error)
-	// ReleaseExecutionLease 校验执行 token 后，原子释放对应租约和 Runner 容量占用。
-	// 租约不存在或 token 不匹配时返回 false, nil，不影响其他执行。
-	ReleaseExecutionLease(ctx context.Context, sessionID, executionToken string) (bool, error)
-	// ReserveExecutionLease 为指定 Session 创建执行租约，并原子占用目标 Runner 的一个并发名额。
+	// ReleaseLease 校验 Runner ID 和租约 ID，原子释放对应租约和 Runner 容量占用。
+	// 租约不存在或归属不匹配时返回 false, nil。
+	ReleaseLease(ctx context.Context, sessionID, runnerID, leaseID string) (bool, error)
+	// ReserveLease 为指定 Session 创建执行租约，并原子占用目标 Runner 的一个并发名额。
 	// 检查 Runner 在线且未维护、Session 无已有租约；清理过期容量成员后检查剩余名额。
 	// capacity 是调用方读取的并发上限，预占时须与最新心跳中的上限取较小值；ttl 必须为正数。
 	// 成功时生成执行 token、设置租约期限并返回租约；已有租约、节点不可用或满载时返回错误。
 	// 不更新调度记录或 Session，不投递消息；调度锁和调度记录的保存由外层负责。
-	ReserveExecutionLease(ctx context.Context, taskID, sessionID, runnerID string, capacity int, ttl time.Duration) (*ExecutionLease, error)
-	// ReserveExecution 原子校验调度领取 token 和有效期，并为任务预留目标 Runner 的并发名额。
+	ReserveLease(ctx context.Context, taskID, sessionID, runnerID string, capacity int, ttl time.Duration) (*ExecutionLease, error)
+	// ReserveExecution 原子校验调度租约 ID 和有效期，并为任务预留目标 Runner 的并发名额。
 	// 须检查 Runner 在线、支持记录指定的引擎且仍有容量；已绑定 Runner 的任务不得改投其他节点。
 	// 首次预留生成执行 token，以存储端当前时间加 ttl 设置执行租约期限，ttl 必须为正数。
 	// 同时保存调度记录和 Session 的 Runner 绑定，将记录状态设为 dispatching，返回更新后的记录。
 	// 重复预留须复用已保存且有效的同一执行租约，不能重复占用名额或更换目标 Runner。
 	// 已有执行租约失效时返回错误，由调用方处理恢复，不得静默生成新租约重新投递。
 	// 领取失效、Runner 不可用、容量不足或存储异常均返回错误；本方法不投递消息或启动执行。
-	ReserveExecution(ctx context.Context, sessionID, claimToken, runnerID string, ttl time.Duration) (*Record, error)
+	ReserveExecution(ctx context.Context, sessionID, leaseID, runnerID string, ttl time.Duration) (*Record, error)
 	// ListRunners 返回执行节点的状态、引擎能力和容量快照，无节点时返回空列表。
 	// Service 用于查找已绑定节点或选择候选节点，实际预留仍须原子复查节点状态与容量。
 	ListRunners(ctx context.Context) ([]Runner, error)
@@ -117,246 +109,9 @@ type Store interface {
 	// 未发布时按 Redis 时间校验消息携带的租约到期时间；使用固定的 MessageID 和消息内容重试。
 	// 发布去重标记与消息写入须原子完成；不向 Runner 暴露调度领取 token 等内部字段。
 	// 成功仅表示消息已投递，不表示 Runner 已开始执行；结果不确定时返回错误，供同消息重试。
-	PublishJob(ctx context.Context, job *protocol.Job) error
+	PublishJob(ctx context.Context, job *protocol.Job, maxLen int) error
 	// PublishCommand 将控制指令发送至 command.RunnerID 对应的命令通道。
 	// 同一命令重试时复用 ID 和目标执行 token，Runner 须支持重复消费并校验执行归属及有效期。
 	// 成功仅表示命令已发送，不保证执行已停止；本方法不清除执行租约或释放容量。
 	PublishCommand(ctx context.Context, command *RunnerCommand) error
-}
-
-type recordQueue interface {
-	RecordKey(sessionID string) string
-	PendingRecordsKey() string
-	EnqueueRecord(ctx context.Context, record *Record) error
-	ListPendingSessionIDs(ctx context.Context) ([]string, error)
-	ClaimRecord(ctx context.Context, sessionID string, ttl time.Duration) (string, error)
-	RenewRecordClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error)
-}
-
-// store 是统一存储入口，数据库连接及接口方法后续补充。
-type store struct {
-	recordQueue
-	redis *redis.Client
-}
-
-// NewStore 注入 Redis 客户端和待调度队列，客户端由调用方创建和关闭。
-func NewStore(client *redis.Client, queue recordQueue) *store {
-	return &store{recordQueue: queue, redis: client}
-}
-
-const (
-	executionLeaseKeyPrefix    = "infra-agent-cloud:lease:"
-	runnerCapacityKeyPrefix    = "infra-agent-cloud:capacity:"
-	runnerHeartbeatKeyPrefix   = "infra-agent-cloud:heartbeat:"
-	runnerHeartbeatsKey        = "infra-agent-cloud:heartbeats"
-	runnerMaintenanceKeyPrefix = "infra-agent-cloud:maintenance:"
-	runnerJobsKeyPrefix        = "infra-agent-cloud:runner:jobs:"
-	runnerJobsMaxLen           = 10000
-)
-
-var releaseExecutionLeaseScript = redis.NewScript(`
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local lease = cjson.decode(raw)
-if lease.ExecutionToken ~= ARGV[1] or lease.RunnerID ~= ARGV[2] then return 0 end
-redis.call('ZREM', KEYS[2], ARGV[1])
-redis.call('DEL', KEYS[1])
-local latest = redis.call('ZREVRANGE', KEYS[2], 0, 0, 'WITHSCORES')
-if #latest > 0 then redis.call('PEXPIREAT', KEYS[2], latest[2]) end
-return 1
-`)
-
-var reserveExecutionLeaseScript = redis.NewScript(`
--- KEYS：1 为 Session 租约，2 为 Runner 容量集合，3 为维护标记，4 为心跳记录。
--- ARGV：1 为租约 JSON，2 为执行 token，3 为当前毫秒时间戳，
--- 4 为调用方容量上限，5 为租约到期毫秒时间戳，6 为租约有效期毫秒数。
--- 返回值：1 为成功，0 为满载，-1 为已有租约，-2 为节点不可用。
-
--- 维护中的节点不接收新任务。
-if redis.call('EXISTS', KEYS[3]) == 1 then return -2 end
--- 心跳 key 不存在或节点非在线时拒绝预占；心跳 key 依靠自身 TTL 过期。
-local raw = redis.call('GET', KEYS[4])
-if not raw then return -2 end
-local heartbeat = cjson.decode(raw)
-if heartbeat.Status ~= 'online' then return -2 end
--- 同一 Session 不能覆盖已有租约，也不能重复占用名额。
-if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
--- 容量成员的 score 是租约到期时间，先移除已经到期的占用。
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[3])
--- 取调用方与最新心跳容量的较小值，防止使用旧快照超额分配。
-local limit = math.min(tonumber(ARGV[4]), tonumber(heartbeat.Capacity or 0))
-if redis.call('ZCARD', KEYS[2]) >= limit then return 0 end
--- 保存带有效期的租约，再以执行 token 为成员占用一个名额。
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[6])
-redis.call('ZADD', KEYS[2], ARGV[5], ARGV[2])
--- 容量集合在剩余租约最晚到期时自动清理，避免提前删除仍有效的占用。
-local latest = redis.call('ZREVRANGE', KEYS[2], 0, 0, 'WITHSCORES')
-redis.call('PEXPIREAT', KEYS[2], latest[2])
-return 1
-`)
-
-var publishJobScript = redis.NewScript(`
--- KEYS：1 为目标 Runner 的 Job Stream，2 为本次 Session 的发布标记。
--- ARGV：1 为固定消息 ID，2 为租约到期毫秒时间戳，3 为执行消息 JSON，4 为 Stream 长度上限。
--- 已发布的同一消息直接成功，不同消息返回冲突，避免重试重复写入 Stream。
-local published = redis.call('GET', KEYS[2])
-if published then
-  if published == ARGV[1] then return 0 else return -2 end
-end
--- 使用 Redis 当前时间判断消息携带的租约是否到期，不读取执行租约 key。
-local now = redis.call('TIME')
-local nowMs = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if tonumber(ARGV[2]) <= nowMs then return -1 end
--- 写入执行消息，发布标记至少保留 24 小时，并覆盖消息携带的剩余租约期限。
-redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[4], '*', 'payload', ARGV[3])
-redis.call('SET', KEYS[2], ARGV[1], 'PX', math.max(86400000, tonumber(ARGV[2]) - nowMs))
-return 1
-`)
-
-func (s *store) GetExecutionLease(ctx context.Context, sessionID string) (*ExecutionLease, error) {
-	data, err := s.redis.Get(ctx, executionLeaseKeyPrefix+sessionID).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get execution lease: %w", err)
-	}
-	var lease ExecutionLease
-	if err := json.Unmarshal(data, &lease); err != nil {
-		return nil, fmt.Errorf("decode execution lease: %w", err)
-	}
-	return &lease, nil
-}
-
-func (s *store) ReleaseExecutionLease(ctx context.Context, sessionID, executionToken string) (bool, error) {
-	lease, err := s.GetExecutionLease(ctx, sessionID)
-	if err != nil {
-		return false, err
-	}
-	if lease == nil || lease.ExecutionToken != executionToken {
-		return false, nil
-	}
-	result, err := releaseExecutionLeaseScript.Run(ctx, s.redis,
-		[]string{executionLeaseKeyPrefix + sessionID, runnerCapacityKeyPrefix + lease.RunnerID},
-		executionToken, lease.RunnerID,
-	).Int64()
-	if err != nil {
-		return false, fmt.Errorf("release execution lease: %w", err)
-	}
-	return result == 1, nil
-}
-
-// ReserveExecutionLease 通过 Lua 完成节点检查、执行租约创建和容量预占。
-func (s *store) ReserveExecutionLease(ctx context.Context, taskID, sessionID, runnerID string, capacity int, ttl time.Duration) (*ExecutionLease, error) {
-	if ttl.Milliseconds() <= 0 {
-		return nil, errors.New("execution lease TTL must be at least one millisecond")
-	}
-	now := time.Now()
-	lease := &ExecutionLease{
-		TaskID:             taskID,
-		SessionID:          sessionID,
-		RunnerID:           runnerID,
-		ExecutionToken:     rand.Text(),
-		ExecutionExpiresAt: now.Add(ttl),
-	}
-	data, err := json.Marshal(lease)
-	if err != nil {
-		return nil, fmt.Errorf("marshal execution lease: %w", err)
-	}
-	result, err := reserveExecutionLeaseScript.Run(ctx, s.redis,
-		[]string{
-			executionLeaseKeyPrefix + sessionID,
-			runnerCapacityKeyPrefix + runnerID,
-			runnerMaintenanceKeyPrefix + runnerID,
-			runnerHeartbeatKeyPrefix + runnerID,
-		},
-		string(data), lease.ExecutionToken, now.UnixMilli(), capacity,
-		lease.ExecutionExpiresAt.UnixMilli(), ttl.Milliseconds(),
-	).Int64()
-	if err != nil {
-		return nil, fmt.Errorf("reserve execution lease: %w", err)
-	}
-	switch result {
-	case 1:
-		return lease, nil
-	case -1:
-		return nil, errors.New("session already has an active execution lease")
-	case -2:
-		return nil, fmt.Errorf("runner unavailable: %s", runnerID)
-	default:
-		return nil, fmt.Errorf("runner capacity unavailable: %s", runnerID)
-	}
-}
-
-// ListRunners 返回心跳有效的执行节点快照，无节点时返回空列表。
-// 在线状态和引擎能力由 Service 筛选，实际剩余容量在预占时原子确认。
-func (s *store) ListRunners(ctx context.Context) ([]Runner, error) {
-	now := time.Now()
-	score := strconv.FormatInt(now.UnixMilli(), 10)
-	if err := s.redis.ZRemRangeByScore(ctx, runnerHeartbeatsKey, "-inf", score).Err(); err != nil {
-		return nil, fmt.Errorf("clean expired runner heartbeats: %w", err)
-	}
-	ids, err := s.redis.ZRangeArgs(ctx, redis.ZRangeArgs{
-		Key:     runnerHeartbeatsKey,
-		Start:   score,
-		Stop:    "+inf",
-		ByScore: true,
-	}).Result()
-	if err != nil {
-		return nil, fmt.Errorf("list runner heartbeat IDs: %w", err)
-	}
-	if len(ids) == 0 {
-		return []Runner{}, nil
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = runnerHeartbeatKeyPrefix + id
-	}
-	values, err := s.redis.MGet(ctx, keys...).Result()
-	if err != nil {
-		return nil, fmt.Errorf("get runner heartbeats: %w", err)
-	}
-	runners := make([]Runner, 0, len(values))
-	for i, value := range values {
-		if value == nil {
-			continue
-		}
-		var heartbeat Runner
-		if err := json.Unmarshal([]byte(value.(string)), &heartbeat); err != nil {
-			return nil, fmt.Errorf("decode runner heartbeat %q: %w", ids[i], err)
-		}
-		if !heartbeat.ExpiresAt.After(now) {
-			continue
-		}
-		runners = append(runners, heartbeat)
-	}
-	return runners, nil
-}
-
-// PublishJob 幂等写入指定 Runner 的执行通道，不发送调度锁等 Server 内部控制字段。
-func (s *store) PublishJob(ctx context.Context, job *protocol.Job) error {
-	data, err := json.Marshal(job)
-	if err != nil {
-		return fmt.Errorf("marshal execution message: %w", err)
-	}
-	// 转义 Runner ID，避免其中的花括号改变 Stream 的分槽规则。
-	stream := runnerJobsKeyPrefix + url.PathEscape(job.RunnerID)
-	published := "{" + stream + "}:published:" + job.SessionID
-	result, err := publishJobScript.Run(ctx, s.redis,
-		[]string{stream, published},
-		job.MessageID, job.LeaseExpiresAt.UnixMilli(), string(data), runnerJobsMaxLen,
-	).Int64()
-	if err != nil {
-		return fmt.Errorf("publish job: %w", err)
-	}
-	switch result {
-	case 0, 1:
-		return nil
-	case -1:
-		return ErrExecutionLeaseExpired
-	case -2:
-		return ErrDispatchConflict
-	default:
-		return fmt.Errorf("unexpected job publish result: %d", result)
-	}
 }

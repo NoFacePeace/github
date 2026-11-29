@@ -59,8 +59,12 @@ func NewService(ctx context.Context, store Store) *service {
 
 // NewServiceWithConfig 使用传入的配置创建服务并启动调度循环。
 func NewServiceWithConfig(ctx context.Context, store Store, config Config) *service {
+	defaults := DefaultConfig().Scheduler
 	if config.Scheduler.ScanInterval <= 0 {
-		config.Scheduler.ScanInterval = DefaultConfig().Scheduler.ScanInterval
+		config.Scheduler.ScanInterval = defaults.ScanInterval
+	}
+	if config.Scheduler.RunnerJobsMaxLen <= 0 {
+		config.Scheduler.RunnerJobsMaxLen = defaults.RunnerJobsMaxLen
 	}
 	s := &service{
 		store:         store,
@@ -91,7 +95,7 @@ func (s *service) StopSession(ctx context.Context, sessionID string) error {
 	}
 	// 停止状态已持久化，即使后面的操作失败，也唤醒后台调度进行补偿。
 	s.wakeScheduler()
-	cancelled, err := s.store.CancelQueuedJob(ctx, sessionID)
+	cancelled, err := s.store.CancelQueuedRecord(ctx, sessionID)
 	if err != nil {
 		return err
 	}

@@ -13,14 +13,17 @@ type SchedulerConfig struct {
 	ScanInterval time.Duration
 	// QueueTimeout 限制记录在调度队列中的等待时间。
 	QueueTimeout time.Duration
+	// RunnerJobsMaxLen 是 Runner Job Stream 的近似长度上限。
+	RunnerJobsMaxLen int
 }
 
 // DefaultConfig 返回 Server 的默认配置。
 func DefaultConfig() Config {
 	return Config{
 		Scheduler: SchedulerConfig{
-			ScanInterval: 30 * time.Second,
-			QueueTimeout: 10 * time.Minute,
+			ScanInterval:     30 * time.Second,
+			QueueTimeout:     10 * time.Minute,
+			RunnerJobsMaxLen: 10000,
 		},
 	}
 }

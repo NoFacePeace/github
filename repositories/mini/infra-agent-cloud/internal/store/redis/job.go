@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"infra-agent-cloud/protocol"
+	"infra-agent-cloud/server"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -25,13 +26,11 @@ const (
 	runnerJobsGroupPrefix = "runner-jobs-group:"
 )
 
-const runnerJobsMaxLen = 10000
-
 var (
 	// ErrLeaseExpired 表示尚未投递的 Job 携带的租约已过期。
-	ErrLeaseExpired = errors.New("job lease expired")
+	ErrLeaseExpired = server.ErrExecutionLeaseExpired
 	// ErrDispatchConflict 表示目标 Stream 上已为同一 Session 投递过另一条消息。
-	ErrDispatchConflict = errors.New("job dispatch conflict")
+	ErrDispatchConflict = server.ErrDispatchConflict
 )
 
 // PublishJob 幂等地将执行消息投递到目标 Runner 的 Job Stream。
@@ -40,7 +39,7 @@ var (
 //   - 投递去重标记：{infra-agent-cloud:runner:jobs:runner-1}:published:session-1
 //
 // 去重标记以完整的 Stream key 作为 hash tag，确保两个 key 同槽。
-func (r *Redis) PublishJob(ctx context.Context, job *protocol.Job) error {
+func (r *Redis) PublishJob(ctx context.Context, job *protocol.Job, maxLen int) error {
 	const publishJobScript = `
 local streamKey = KEYS[1]
 local publishedKey = KEYS[2]
@@ -80,7 +79,7 @@ return 1
 	stream := runnerJobsKeyPrefix + url.PathEscape(job.RunnerID)
 	published := "{" + stream + "}:published:" + job.SessionID
 	result, err := r.client.Do(ctx, "EVAL", publishJobScript, 2, stream, published,
-		job.MessageID, job.LeaseExpiresAt.UnixMilli(), string(payload), runnerJobsMaxLen).Int64()
+		job.MessageID, job.LeaseExpiresAt.UnixMilli(), string(payload), maxLen).Int64()
 	if err != nil {
 		return fmt.Errorf("publish job: %w", err)
 	}
