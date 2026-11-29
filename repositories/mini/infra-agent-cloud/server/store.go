@@ -135,13 +135,13 @@ func NewStore(client *redis.Client) *store {
 }
 
 const (
-	jobKeyPrefix               = "infra-agent-cloud:{dispatch}:job:"
-	jobQueueKey                = "infra-agent-cloud:{dispatch}:pending"
-	executionLeaseKeyPrefix    = "infra-agent-cloud:{dispatch}:lease:"
-	runnerCapacityKeyPrefix    = "infra-agent-cloud:{dispatch}:capacity:"
-	runnerHeartbeatKeyPrefix   = "infra-agent-cloud:{dispatch}:heartbeat:"
-	runnerHeartbeatsKey        = "infra-agent-cloud:{dispatch}:heartbeats"
-	runnerMaintenanceKeyPrefix = "infra-agent-cloud:{dispatch}:maintenance:"
+	jobKeyPrefix               = "infra-agent-cloud:job:"
+	jobQueueKey                = "infra-agent-cloud:pending"
+	executionLeaseKeyPrefix    = "infra-agent-cloud:lease:"
+	runnerCapacityKeyPrefix    = "infra-agent-cloud:capacity:"
+	runnerHeartbeatKeyPrefix   = "infra-agent-cloud:heartbeat:"
+	runnerHeartbeatsKey        = "infra-agent-cloud:heartbeats"
+	runnerMaintenanceKeyPrefix = "infra-agent-cloud:maintenance:"
 	runnerJobsKeyPrefix        = "infra-agent-cloud:runner:jobs:"
 	runnerJobsMaxLen           = 10000
 	jobRetentionSeconds        = 24 * 60 * 60

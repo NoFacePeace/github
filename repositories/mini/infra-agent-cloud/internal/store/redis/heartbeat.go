@@ -12,14 +12,14 @@ import (
 // Redis key 常量。
 const (
 	// Runner 的心跳记录和在线索引与 Server 调度读取使用同一组 key。
-	runnerHeartbeatKeyPrefix = "infra-agent-cloud:{dispatch}:heartbeat:"
-	runnerHeartbeatsKey      = "infra-agent-cloud:{dispatch}:heartbeats"
+	runnerHeartbeatKeyPrefix = "infra-agent-cloud:heartbeat:"
+	runnerHeartbeatsKey      = "infra-agent-cloud:heartbeats"
 )
 
 // PublishHeartbeat 上报 Runner 的心跳并刷新在线有效期。
 //
-//   - 心跳记录：infra-agent-cloud:{dispatch}:heartbeat:runner-1
-//   - 在线索引：infra-agent-cloud:{dispatch}:heartbeats
+//   - 心跳记录：infra-agent-cloud:heartbeat:runner-1
+//   - 在线索引：infra-agent-cloud:heartbeats
 func (r *Redis) PublishHeartbeat(ctx context.Context, heartbeat protocol.Heartbeat, ttl time.Duration) error {
 	const publishHeartbeatScript = `
 local heartbeatKey = KEYS[1]
