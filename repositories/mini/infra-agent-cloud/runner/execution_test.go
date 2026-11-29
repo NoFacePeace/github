@@ -24,7 +24,6 @@ func TestRunnerExecutionFlow(t *testing.T) {
 		expired       bool
 		reject        bool
 		failStart     bool
-		failFinal     bool
 		failFailure   bool
 		rejectSecrets bool
 		want          []string
@@ -42,13 +41,7 @@ func TestRunnerExecutionFlow(t *testing.T) {
 		{
 			name:     "nonzero executor exit",
 			exitCode: 1,
-			want:     []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "destroy", "failed"},
-		},
-		{
-			name:      "terminal delivery failed",
-			final:     `{"schemaVersion":"1","executionId":"execution","seq":3,"type":"completed","payload":{"result":{"exitCode":0,"text":"done"}}}`,
-			failFinal: true,
-			want:      []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "stdout", "destroy", "completed"},
+			want:     []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "failed"},
 		},
 		{
 			name:    "lease expired",
@@ -81,7 +74,12 @@ func TestRunnerExecutionFlow(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var calls []string
-			record := func(call string) { calls = append(calls, call) }
+			record := func(call string) {
+				calls = append(calls, call)
+				if call == "completed" || (tc.exitCode != 0 && call == "failed") {
+					cancel()
+				}
+			}
 			var stdout []string
 			outputLines := []string{
 				`{"schemaVersion":"1","executionId":"execution","seq":1,"type":"started"}`,
@@ -99,18 +97,19 @@ func TestRunnerExecutionFlow(t *testing.T) {
 				job.LeaseExpiresAt = time.Now().Add(-time.Minute)
 			}
 			acknowledged := make(chan struct{})
+			stdoutReported := make(chan struct{})
 			startupOnly := tc.reject || tc.expired || tc.rejectSecrets || tc.failStart
 			store := &executionTestStore{
-				jobs: []*protocol.Job{job}, record: record, failFinal: tc.failFinal, failFailure: tc.failFailure,
-				onStdout: func(data string) { stdout = append(stdout, data) },
+				jobs: []*protocol.Job{job}, record: record, failFailure: tc.failFailure,
+				onStdout: func(data string) {
+					stdout = append(stdout, data)
+					if len(stdout) == len(outputLines) {
+						close(stdoutReported)
+					}
+				},
 				onAck: func(string) {
 					close(acknowledged)
 					if startupOnly {
-						cancel()
-					}
-				},
-				onTerminal: func() {
-					if !startupOnly {
 						cancel()
 					}
 				},
@@ -131,7 +130,17 @@ func TestRunnerExecutionFlow(t *testing.T) {
 					return &runtime.Execution{
 						Stdout: io.MultiReader(waitForTestSignal{ctx, acknowledged}, strings.NewReader(strings.Join(outputLines, "\n"))),
 						Stderr: strings.NewReader("diagnostic"),
-						Wait:   func(context.Context) (int, error) { return tc.exitCode, nil },
+						Wait: func(ctx context.Context) error {
+							if tc.exitCode != 0 {
+								select {
+								case <-stdoutReported:
+									return fmt.Errorf("executor exited with code %d", tc.exitCode)
+								case <-ctx.Done():
+									return ctx.Err()
+								}
+							}
+							return nil
+						},
 					}, nil
 				},
 			}
@@ -207,18 +216,18 @@ func TestRunnerStartsNextJobBeforeFirstExecutionExits(t *testing.T) {
 	process := &executionTestRuntime{
 		record: record,
 		start: func(spec *executor.Spec, _ *executor.Secrets) (*runtime.Execution, error) {
-			wait := func(ctx context.Context) (int, error) {
+			wait := func(ctx context.Context) error {
 				select {
 				case <-release:
-					return 0, nil
+					return nil
 				case <-ctx.Done():
-					return -1, ctx.Err()
+					return ctx.Err()
 				}
 			}
 			final := fmt.Sprintf(`{"schemaVersion":"1","executionId":%q,"seq":1,"type":"completed","payload":{"result":{"text":"done"}}}`, spec.ExecutionID)
 			return &runtime.Execution{
 				Stdout: io.MultiReader(waitForTestSignal{ctx, release}, strings.NewReader(final)),
-				Stderr: strings.NewReader(""), Wait: wait, WaitForExit: wait,
+				Stderr: strings.NewReader(""), Wait: wait,
 			}, nil
 		},
 		stop: func(context.Context) error { return nil },
@@ -250,25 +259,19 @@ func TestStopCommandWaitsForExecutionCleanup(t *testing.T) {
 		LeaseID: "lease", LeaseExpiresAt: time.Now().Add(time.Minute),
 	}
 	output, writer := io.Pipe()
-	exited := make(chan struct{})
-	wait := func(ctx context.Context) (int, error) {
-		select {
-		case <-ctx.Done():
-			return -1, ctx.Err()
-		case <-exited:
-			return 130, nil
-		}
+	wait := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	process := &executionTestRuntime{
 		record: record,
 		start: func(*executor.Spec, *executor.Secrets) (*runtime.Execution, error) {
-			return &runtime.Execution{Stdout: output, Stderr: strings.NewReader(""), Wait: wait, WaitForExit: wait}, nil
+			return &runtime.Execution{Stdout: output, Stderr: strings.NewReader(""), Wait: wait}, nil
 		},
 		stop: func(ctx context.Context) error {
 			record("stop")
 			_, err := io.WriteString(writer, `{"schemaVersion":"1","executionId":"execution","seq":1,"type":"stopped","payload":{"result":{}}}`+"\n")
 			_ = writer.Close()
-			close(exited)
 			return err
 		},
 	}
@@ -286,8 +289,77 @@ func TestStopCommandWaitsForExecutionCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"accepted", "secrets", "renew", "start", "stop", "stdout", "destroy", "stopped"}; !slices.Equal(calls, want) {
+	if want := []string{"accepted", "secrets", "renew", "start", "stop", "destroy"}; !slices.Equal(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
+func TestStopFailureReturnsCanceledPublishError(t *testing.T) {
+	execution := newExecution(context.Background(), &protocol.Job{MessageID: "execution"})
+	execution.cancel()
+	execution.handle = &runtime.Execution{
+		Stdout: strings.NewReader(""),
+		Stderr: strings.NewReader(""),
+		Wait:   func(ctx context.Context) error { return ctx.Err() },
+	}
+	var calls []string
+	record := func(call string) { calls = append(calls, call) }
+	store := &executionTestStore{record: record}
+	process := &executionTestRuntime{
+		record: record,
+		stop: func(context.Context) error {
+			record("stop")
+			return errors.New("executor stop failed")
+		},
+	}
+	node := New(DefaultConfig(), nil, store, process)
+	if err := node.consumeExecution(execution); !errors.Is(err, context.Canceled) {
+		t.Fatalf("consumeExecution() error = %v, want context.Canceled", err)
+	}
+	if want := []string{"stop"}; !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
+func TestStdoutPublishFailureDoesNotStopExecution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	output, writer := io.Pipe()
+	defer output.Close()
+	defer writer.Close()
+	exited := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(writer, "first line\n")
+		if err == nil {
+			_, err = io.WriteString(writer, "remaining output\n")
+		}
+		_ = writer.Close()
+		exited <- err
+	}()
+
+	execution := newExecution(ctx, &protocol.Job{MessageID: "execution"})
+	defer execution.cancel()
+	execution.handle = &runtime.Execution{
+		Stdout: output,
+		Stderr: strings.NewReader(""),
+		Wait: func(ctx context.Context) error {
+			select {
+			case err := <-exited:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	record := func(string) {}
+	store := &executionTestStore{record: record, failStdout: true}
+	process := &executionTestRuntime{
+		record: record,
+		stop:   func(context.Context) error { return errors.New("unexpected executor stop") },
+	}
+	node := New(DefaultConfig(), nil, store, process)
+	if err := node.consumeExecution(execution); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -295,11 +367,10 @@ type executionTestStore struct {
 	Store
 	jobs        []*protocol.Job
 	record      func(string)
-	failFinal   bool
 	failFailure bool
+	failStdout  bool
 	onAck       func(string)
 	onStdout    func(string)
-	onTerminal  func()
 }
 
 func (s *executionTestStore) PublishHeartbeat(context.Context, protocol.Heartbeat, time.Duration) error {
@@ -321,20 +392,20 @@ func (s *executionTestStore) ClaimCommand(context.Context) (*Command, error) {
 	return nil, nil
 }
 
-func (s *executionTestStore) PublishEvent(_ context.Context, event *protocol.RunnerEvent) error {
+func (s *executionTestStore) PublishEvent(ctx context.Context, event *protocol.RunnerEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.record(string(event.Type))
+	if event.Type == protocol.EventTypeStdout && s.failStdout {
+		return errors.New("stdout publication failed")
+	}
 	if event.Type == protocol.EventTypeStdout && s.onStdout != nil {
 		data, ok := event.Payload["data"].(string)
 		if !ok {
 			return errors.New("missing executor stdout data")
 		}
 		s.onStdout(data)
-	}
-	if s.onTerminal != nil && (event.Type == protocol.EventTypeCompleted || event.Type == protocol.EventTypeFailed) {
-		s.onTerminal()
-	}
-	if event.Type == protocol.EventTypeCompleted && s.failFinal {
-		return errors.New("event delivery failed")
 	}
 	if event.Type == protocol.EventTypeFailed && s.failFailure {
 		return errors.New("event delivery failed")
@@ -378,8 +449,15 @@ type executionTestRuntime struct {
 	stop   func(context.Context) error
 }
 
-func (r *executionTestRuntime) Wait(ctx context.Context, handle *runtime.Execution) (int, error) {
-	return handle.Wait(ctx)
+func (r *executionTestRuntime) Wait(ctx context.Context, handle *runtime.Execution) error {
+	err := handle.Wait(ctx)
+	if err != nil && errors.Is(err, context.Cause(ctx)) {
+		if stopErr := r.Stop(context.WithoutCancel(ctx), handle); stopErr != nil {
+			return errors.Join(stopErr, err)
+		}
+		return nil
+	}
+	return err
 }
 
 func (r *executionTestRuntime) Stop(ctx context.Context, _ *runtime.Execution) error {

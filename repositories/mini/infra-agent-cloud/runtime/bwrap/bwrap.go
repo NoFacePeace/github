@@ -98,8 +98,15 @@ func (r *BwrapRuntime) Start(ctx context.Context, spec *executor.Spec, secrets *
 	return handle, nil
 }
 
-func (r *BwrapRuntime) Wait(ctx context.Context, handle *runtime.Execution) (int, error) {
-	return handle.Wait(ctx)
+func (r *BwrapRuntime) Wait(ctx context.Context, handle *runtime.Execution) error {
+	err := handle.Wait(ctx)
+	if err == nil || !errors.Is(err, context.Cause(ctx)) {
+		return err
+	}
+	if stopErr := r.Stop(context.WithoutCancel(ctx), handle); stopErr != nil {
+		return fmt.Errorf("stop executor: %w", errors.Join(stopErr, err))
+	}
+	return nil
 }
 
 // Recover 预留 Runner 重启后的沙箱清理入口。

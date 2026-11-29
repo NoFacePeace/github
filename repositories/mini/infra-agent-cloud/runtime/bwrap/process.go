@@ -132,10 +132,15 @@ func startBwrapProcess(ctx context.Context, cmd *exec.Cmd, spec *executor.Spec, 
 	waitForExit := func(ctx context.Context) (int, error) {
 		select {
 		case <-ctx.Done():
-			return -1, context.Cause(ctx)
+			// 进程已退出时仍返回退出结果，供 Destroy 继续回收。
+			select {
+			case <-exited:
+			default:
+				return -1, context.Cause(ctx)
+			}
 		case <-exited:
-			return exitCode, waitErr
 		}
+		return exitCode, waitErr
 	}
 	handle := &runtime.Execution{
 		ExecutionID:  spec.ExecutionID,
@@ -144,19 +149,22 @@ func startBwrapProcess(ctx context.Context, cmd *exec.Cmd, spec *executor.Spec, 
 		Stdout:       stdout,
 		Stderr:       stderr,
 		WaitForExit:  waitForExit,
-		Wait: func(ctx context.Context) (int, error) {
+		Wait: func(ctx context.Context) error {
 			code, err := waitForExit(ctx)
 			if err != nil {
-				return code, err
+				return err
 			}
 			for _, done := range []<-chan struct{}{stdout.done, stderr.done} {
 				select {
 				case <-ctx.Done():
-					return -1, context.Cause(ctx)
+					return context.Cause(ctx)
 				case <-done:
 				}
 			}
-			return code, nil
+			if code != 0 {
+				return fmt.Errorf("executor exited with code %d", code)
+			}
+			return nil
 		},
 	}
 	if steer {

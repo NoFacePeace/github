@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"math"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"infra-agent-cloud/executor"
 	"infra-agent-cloud/protocol"
@@ -77,89 +77,42 @@ func (r *Runner) startExecution(execution *activeExecution) error {
 	return nil
 }
 
-func (r *Runner) consumeExecution(execution *activeExecution) (err error) {
+func (r *Runner) consumeExecution(execution *activeExecution) error {
 	ctx, job := execution.ctx, execution.job
 	handle := execution.handle
-	var kind protocol.EventType
-	defer func() {
-		if err != nil {
-			kind = protocol.EventTypeFailed
-		}
-		if kind != "" {
-			err = errors.Join(err, r.publishEvent(ctx, execution, kind, nil, err))
-		}
-	}()
 
-	waitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// 停止 Executor 时继续转发 stdout，直到输出读完或收尾超时。
-	outputCtx, stopOutput := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopOutput()
-	stdout := make(chan error, 1)
-	go func() {
-		err := r.readExecutionOutput(outputCtx, execution, handle.Stdout)
-		stdout <- err
-		if err != nil {
-			cancel()
+	var outputs sync.WaitGroup
+	outputs.Go(func() {
+		if err := r.readExecutionOutput(ctx, execution, handle.Stdout); err != nil {
+			slog.Warn("Failed to forward executor stdout", "executionID", job.MessageID, "error", err)
+			if _, err := io.Copy(io.Discard, handle.Stdout); err != nil {
+				slog.Warn("Failed to drain executor stdout", "executionID", job.MessageID, "error", err)
+			}
 		}
-	}()
-	stderr := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, handle.Stderr)
-		stderr <- err
-		if err != nil {
-			cancel()
+	})
+	outputs.Go(func() {
+		scanner := bufio.NewScanner(handle.Stderr)
+		scanner.Buffer(nil, math.MaxInt)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.TrimSpace(line) != "" {
+				slog.Warn("Executor stderr", "executionID", job.MessageID, "line", line)
+			}
 		}
-	}()
+		if err := scanner.Err(); err != nil {
+			slog.Warn("Failed to read executor stderr", "executionID", job.MessageID, "error", err)
+		}
+	})
 
-	exitCode, waitErr := r.runtime.Wait(waitCtx, handle)
-	if waitErr != nil {
-		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		stopErr := r.runtime.Stop(stopCtx, handle)
-		exitCode, waitErr = handle.WaitForExit(stopCtx)
-		stop()
-		if waitErr != nil {
-			closeExecutionOutput(handle)
-			return fmt.Errorf("stop executor: %w", errors.Join(stopErr, waitErr))
-		}
-		if stopErr != nil {
-			slog.Warn("Executor exited after a stop error", "executionID", job.MessageID, "error", stopErr)
-		}
+	if err := r.runtime.Wait(ctx, handle); err != nil {
+		return r.publishEvent(ctx, execution, protocol.EventTypeFailed, nil, err)
 	}
 
-	cleanupCtx, cleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cleanup()
-	defer closeExecutionOutput(handle)
-	var stdoutErr error
-	var stderrErr error
-	select {
-	case stdoutErr = <-stdout:
-	case <-cleanupCtx.Done():
-		stopOutput()
-		stdoutErr = errors.New("executor stdout did not close")
+	outputs.Wait()
+	if err := r.runtime.Destroy(ctx, handle); err != nil {
+		return fmt.Errorf("destroy execution: %w", err)
 	}
-	select {
-	case stderrErr = <-stderr:
-	case <-cleanupCtx.Done():
-		stderrErr = errors.New("executor stderr did not close")
-	}
-	if err := r.runtime.Destroy(cleanupCtx, handle); err != nil {
-		return fmt.Errorf("destroy execution: %w", errors.Join(err, stdoutErr))
-	}
-	if stderrErr != nil {
-		slog.Warn("Failed to drain executor stderr", "executionID", job.MessageID, "error", stderrErr)
-	}
-	if stdoutErr != nil {
-		return stdoutErr
-	}
-	if ctx.Err() != nil {
-		kind = protocol.EventTypeStopped
-	} else if exitCode != 0 {
-		return fmt.Errorf("executor exited with code %d", exitCode)
-	} else {
-		kind = protocol.EventTypeCompleted
-	}
-	return nil
+	return r.publishEvent(ctx, execution, protocol.EventTypeCompleted, nil, nil)
 }
 
 func (r *Runner) readExecutionOutput(ctx context.Context, execution *activeExecution, stream io.Reader) error {
@@ -173,14 +126,6 @@ func (r *Runner) readExecutionOutput(ctx context.Context, execution *activeExecu
 		}
 	}
 	return scanner.Err()
-}
-
-func closeExecutionOutput(handle *runtime.Execution) {
-	for _, stream := range []io.Reader{handle.Stdout, handle.Stderr} {
-		if closer, ok := stream.(io.Closer); ok {
-			_ = closer.Close()
-		}
-	}
 }
 
 // activeExecution 记录本轮执行的归属和取消入口，关闭 done 表示已完成收尾。

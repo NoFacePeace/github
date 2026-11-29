@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,7 +53,7 @@ func readBwrapChildPID(ctx context.Context, filename string, exited <-chan struc
 }
 
 // Stop 请求沙箱内的执行进程停止，宽限期后通过 cgroup 终止剩余进程。
-func (r *BwrapRuntime) Stop(ctx context.Context, handle *runtime.Execution) error {
+func (r *BwrapRuntime) Stop(ctx context.Context, handle *runtime.Execution) (err error) {
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -61,6 +62,15 @@ func (r *BwrapRuntime) Stop(ctx context.Context, handle *runtime.Execution) erro
 		return errors.New("invalid bwrap execution handle")
 	}
 	execution := state.(bwrapExecution)
+	defer func() {
+		if err != nil {
+			for _, stream := range []io.Reader{handle.Stdout, handle.Stderr} {
+				if closer, ok := stream.(io.Closer); ok {
+					_ = closer.Close()
+				}
+			}
+		}
+	}()
 	select {
 	case <-execution.exited:
 		_, err := handle.WaitForExit(ctx)
@@ -88,7 +98,7 @@ func (r *BwrapRuntime) Stop(ctx context.Context, handle *runtime.Execution) erro
 	if err := killBwrapCgroup(execution.artifacts.cgroup); err != nil {
 		return errors.Join(interruptErr, fmt.Errorf("kill execution cgroup: %w", err))
 	}
-	_, err := handle.WaitForExit(ctx)
+	_, err = handle.WaitForExit(ctx)
 	return err
 }
 
