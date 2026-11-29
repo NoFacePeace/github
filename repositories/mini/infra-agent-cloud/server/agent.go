@@ -23,3 +23,6 @@ type AgentVersion struct {
 	// SystemPrompt 定义 Agent 的固定角色和规则，空字符串表示未配置。
 	SystemPrompt string
 }
+
+// SaveDraftInput 保存草稿的输入，配置字段后续补充。
+type SaveDraftInput struct{}
