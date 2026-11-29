@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
-	"slices"
 	"time"
+
+	"infra-agent-cloud/protocol"
 )
 
 // SaveDraftInput 保存草稿的输入，配置字段后续补充。
@@ -48,13 +48,23 @@ type Service interface {
 
 type service struct {
 	store         Store
+	config        Config
 	schedulerWake chan struct{}
 }
 
 // NewService 创建服务并启动调度循环，ctx 应使用服务生命周期的上下文。
 func NewService(ctx context.Context, store Store) *service {
+	return NewServiceWithConfig(ctx, store, DefaultConfig())
+}
+
+// NewServiceWithConfig 使用传入的配置创建服务并启动调度循环。
+func NewServiceWithConfig(ctx context.Context, store Store, config Config) *service {
+	if config.Scheduler.ScanInterval <= 0 {
+		config.Scheduler.ScanInterval = DefaultConfig().Scheduler.ScanInterval
+	}
 	s := &service{
 		store:         store,
+		config:        config,
 		schedulerWake: make(chan struct{}, 1),
 	}
 	go s.runScheduler(ctx)
@@ -189,15 +199,17 @@ func (s *service) resumeTask(ctx context.Context, input InvokeTaskInput) (*Task,
 
 func (s *service) runSession(ctx context.Context, task *Task, session *Session, version *AgentVersion) error {
 	record := &Record{
-		TaskID:            task.ID,
-		SessionID:         session.ID,
-		RunnerID:          session.RunnerID,
-		ExecutorSessionID: session.ExecutorSessionID,
-		Prompt:            session.Prompt,
-		AgentVersionID:    task.AgentVersionID,
-		Engine:            version.Engine,
-		Model:             version.Model,
-		SystemPrompt:      version.SystemPrompt,
+		Job: protocol.Job{
+			TaskID:            task.ID,
+			SessionID:         session.ID,
+			RunnerID:          session.RunnerID,
+			ExecutorSessionID: session.ExecutorSessionID,
+			Prompt:            session.Prompt,
+			AgentVersionID:    task.AgentVersionID,
+			Engine:            version.Engine,
+			Model:             version.Model,
+			SystemPrompt:      version.SystemPrompt,
+		},
 	}
 	if err := s.submitRecord(ctx, record); err != nil {
 		// 请求取消后仍尝试保存失败状态，但限制收尾耗时。
@@ -221,37 +233,21 @@ func (s *service) failSession(ctx context.Context, sessionID, reason string) err
 	if err != nil {
 		return err
 	}
-	if record == nil || record.RunnerID == "" || record.ExecutionToken == "" {
+	if record == nil || record.Job.RunnerID == "" || record.Job.LeaseID == "" {
 		return nil
 	}
-	if !time.Now().Before(record.ExecutionExpiresAt) {
+	if !time.Now().Before(record.Job.LeaseExpiresAt) {
 		return nil
 	}
 	return s.store.PublishCommand(ctx, &RunnerCommand{
 		ID:             rand.Text(),
 		Type:           RunnerCommandTypeStop,
-		RunnerID:       record.RunnerID,
-		TaskID:         record.TaskID,
-		SessionID:      record.SessionID,
-		ExecutionToken: record.ExecutionToken,
-		ExpiresAt:      record.ExecutionExpiresAt,
+		RunnerID:       record.Job.RunnerID,
+		TaskID:         record.Job.TaskID,
+		SessionID:      record.Job.SessionID,
+		ExecutionToken: record.Job.LeaseID,
+		ExpiresAt:      record.Job.LeaseExpiresAt,
 	})
-}
-
-func (s *service) submitRecord(ctx context.Context, record *Record) error {
-	if record.MessageID == "" {
-		record.MessageID = rand.Text()
-	}
-	if record.Status == "" {
-		record.Status = RecordStatusQueued
-	}
-	if record.QueuedAt.IsZero() {
-		record.QueuedAt = time.Now()
-	}
-	if record.Deadline.IsZero() {
-		record.Deadline = record.QueuedAt.Add(10 * time.Minute)
-	}
-	return s.store.EnqueueRecord(ctx, record)
 }
 
 func (s *service) wakeScheduler() {
@@ -263,36 +259,13 @@ func (s *service) wakeScheduler() {
 }
 
 func (s *service) runScheduler(ctx context.Context) {
-	for ctx.Err() == nil {
-		if s.runSchedulerOnce(ctx) {
-			return
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
-
-		// 重启后主动扫描，避免此前的唤醒通知已经被消费。
-		s.wakeScheduler()
-	}
-}
-
-// runSchedulerOnce 正常退出返回 true，发生 panic 返回 false。
-func (s *service) runSchedulerOnce(ctx context.Context) (stopped bool) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("Scheduler panicked", "panic", recovered, "stack", string(debug.Stack()))
-		}
-	}()
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(s.config.Scheduler.ScanInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return true
+			return
 		case <-s.schedulerWake:
 		case <-ticker.C:
 			if err := s.recoverSessions(ctx); err != nil {
@@ -382,310 +355,4 @@ func (s *service) recoverSession(ctx context.Context, sessionID string, startupB
 	// 写入前由 Store 复查，避免扫描期间已有终态或新租约时被误标为失败。
 	_, err = s.store.FailSessionIfLeaseExpired(ctx, sessionID, startupBefore, "execution lease expired")
 	return err
-}
-
-func (s *service) dispatchPending(ctx context.Context) error {
-	sessionIDs, err := s.store.ListPendingJobIDs(ctx)
-	if err != nil {
-		return err
-	}
-	for _, sessionID := range sessionIDs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := s.dispatchPendingJob(ctx, sessionID); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// 单条失败保留待调度记录，继续处理其他记录。
-			slog.Warn("Job dispatch requires recovery", "sessionID", sessionID, "error", err)
-		}
-	}
-	return nil
-}
-
-// dispatchPendingJob 处理单条调度记录，持锁期间的所有返回路径都会释放本次调度锁。
-func (s *service) dispatchPendingJob(ctx context.Context, sessionID string) (err error) {
-	claimToken, err := s.store.ClaimJob(ctx, sessionID, 30*time.Second)
-	if err != nil {
-		return err
-	}
-	if claimToken == "" {
-		return nil
-	}
-	defer func() {
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		err = errors.Join(err, s.store.ReleaseJobClaim(releaseCtx, sessionID, claimToken))
-	}()
-	renewCtx, stopRenewal, err := s.startJobClaimRenewal(ctx, sessionID, claimToken)
-	if err != nil {
-		return err
-	}
-	ctx = renewCtx
-	// 先停止并等待续约退出，再由前面的 defer 释放调度锁。
-	defer func() {
-		err = errors.Join(err, stopRenewal())
-	}()
-	record, err := s.store.GetRecord(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if record == nil {
-		return nil
-	}
-	record.ClaimToken = claimToken
-	if record.Status == RecordStatusQueued {
-		// 准备前同步排队状态，业务层可能根据最新 Session 取消排队。
-		if _, err := s.syncSessionDispatch(ctx, record); err != nil {
-			return err
-		}
-		latest, err := s.store.GetRecord(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if latest == nil || latest.Status != RecordStatusQueued {
-			return nil
-		}
-		record = latest
-		record.ClaimToken = claimToken
-	}
-	if record.Status == RecordStatusQueued && !record.Deadline.IsZero() && !time.Now().Before(record.Deadline) {
-		failed := *record
-		failed.Status = RecordStatusFailed
-		failed.Error = "job dispatch deadline exceeded"
-		// 先保存调度失败，再由后面的统一入口同步 Session。
-		saved, err := s.store.SaveRecord(ctx, &failed, claimToken)
-		if err != nil {
-			return err
-		}
-		if !saved {
-			return nil
-		}
-		*record = failed
-	}
-	if record.Status == RecordStatusQueued {
-		lease, err := s.store.GetExecutionLease(ctx, record.SessionID)
-		if err != nil {
-			return err
-		}
-		if lease != nil {
-			// queued 尚无可发布的固定消息，先清理遗留预占。
-			released, err := s.store.ReleaseExecutionLease(ctx, record.SessionID, lease.ExecutionToken)
-			if err != nil {
-				return err
-			}
-			if !released {
-				return nil
-			}
-		}
-		runners, err := s.store.ListRunners(ctx)
-		if err != nil {
-			return err
-		}
-		var selected *Runner
-		for i := range runners {
-			runner := &runners[i]
-			if record.RunnerID != "" && runner.ID != record.RunnerID {
-				continue
-			}
-			if runner.Status != RunnerStatusOnline ||
-				!slices.Contains(runner.Engines, record.Engine) ||
-				(record.RunnerID == "" && runner.ActiveSessions >= runner.Capacity) {
-				continue
-			}
-			selected = runner
-			break
-		}
-		if selected == nil {
-			return errors.New("no available compatible runner")
-		}
-		lease, err = s.store.ReserveExecutionLease(ctx, record.TaskID, record.SessionID, selected.ID, selected.Capacity, 5*time.Minute)
-		if err != nil {
-			return err
-		}
-		record.RunnerID = lease.RunnerID
-		record.ExecutionToken = lease.ExecutionToken
-		record.ExecutionExpiresAt = lease.ExecutionExpiresAt
-		record.Status = RecordStatusDispatching
-		// 固定消息持久化成功后才允许投递；保存结果不确定时保留租约供后续恢复。
-		saved, err := s.store.SaveRecord(ctx, record, claimToken)
-		if err != nil {
-			return err
-		}
-		if !saved {
-			return nil
-		}
-	}
-	if record.Status == RecordStatusDispatching {
-		// 调度记录保存后更新 Session 绑定；重试时同样补写，成功后才投递。
-		if err := s.store.UpdateSessionRunner(ctx, record.SessionID, record.RunnerID); err != nil {
-			return err
-		}
-		dispatchErr := s.store.PublishJob(ctx, record.job())
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		result := *record
-		result.Status = RecordStatusDispatched
-		if dispatchErr != nil {
-			if !errors.Is(dispatchErr, ErrExecutionLeaseExpired) && !errors.Is(dispatchErr, ErrDispatchConflict) {
-				return dispatchErr
-			}
-			// 确定失败先保存调度结果，再交给后面的业务同步和收尾；其他错误保留原阶段重试。
-			result.Status = RecordStatusFailed
-			result.Error = dispatchErr.Error()
-		}
-		saved, err := s.store.SaveRecord(ctx, &result, claimToken)
-		if err != nil {
-			return err
-		}
-		if !saved {
-			return errors.New("job dispatch confirmation rejected")
-		}
-		*record = result
-	}
-	settled, err := s.syncSessionDispatch(ctx, record)
-	if err != nil {
-		return err
-	}
-	if !settled {
-		return nil
-	}
-	if record.Status == RecordStatusDispatched || record.Status == RecordStatusFailed || record.Status == RecordStatusCancelled {
-		_, err = s.store.AcknowledgeJobDispatch(ctx, record.SessionID, claimToken)
-		return err
-	}
-	return nil
-}
-
-// syncSessionDispatch 统一复查最新 Session、同步调度摘要，并处理失败、取消排队及停止补偿。
-// 调度层须先分类异常并保存调度结果，本方法仅同步已形成的调度状态。
-// 返回 true 表示业务处理完成，允许调度收尾；false 表示仍需补偿，保留待调度记录。
-func (s *service) syncSessionDispatch(ctx context.Context, record *Record) (bool, error) {
-	session, err := s.store.UpdateSessionDispatch(ctx, record.SessionID, &SessionDispatch{
-		MessageID: record.MessageID,
-		Status:    record.Status,
-		QueuedAt:  record.QueuedAt,
-		Deadline:  record.Deadline,
-		Error:     record.Error,
-	})
-	if err != nil {
-		return false, err
-	}
-	if session == nil {
-		return false, errors.New("session not found")
-	}
-	if session.Status == SessionStatusRunning {
-		return true, nil
-	}
-	// queued 尚未形成固定执行消息；没有执行 token 的失败或取消也只可能留下未发布的预占。
-	unpublished := record.Status == RecordStatusQueued ||
-		((record.Status == RecordStatusFailed || record.Status == RecordStatusCancelled) && record.ExecutionToken == "")
-	if record.Status == RecordStatusQueued {
-		cancelled := *record
-		cancelled.Status = RecordStatusCancelled
-		saved, err := s.store.SaveRecord(ctx, &cancelled, record.ClaimToken)
-		if err != nil {
-			return false, err
-		}
-		if !saved {
-			return false, nil
-		}
-		*record = cancelled
-		s.wakeScheduler()
-	}
-	if !unpublished && session.Status == SessionStatusCompleted {
-		return true, nil
-	}
-	lease, err := s.store.GetExecutionLease(ctx, record.SessionID)
-	if err != nil {
-		return false, err
-	}
-	if lease == nil {
-		return true, nil
-	}
-	if unpublished {
-		// 明确尚未发布的预占可以直接释放；token 已变化时保留记录，交给后续扫描复查。
-		released, err := s.store.ReleaseExecutionLease(ctx, record.SessionID, lease.ExecutionToken)
-		if err != nil {
-			return false, err
-		}
-		if released {
-			s.wakeScheduler()
-		}
-		return released, nil
-	}
-	// 已进入投递阶段时按当前租约发送停止命令，重试复用命令 ID，不提前释放执行容量。
-	if err := s.store.PublishCommand(ctx, &RunnerCommand{
-		ID:             "stop:" + lease.ExecutionToken,
-		Type:           RunnerCommandTypeStop,
-		RunnerID:       lease.RunnerID,
-		TaskID:         lease.TaskID,
-		SessionID:      lease.SessionID,
-		ExecutionToken: lease.ExecutionToken,
-		ExpiresAt:      lease.ExecutionExpiresAt,
-	}); err != nil {
-		return false, err
-	}
-	return false, nil
-}
-
-// startJobClaimRenewal 在读取调度记录前确认调度锁并启动续约，失去锁时取消返回的 Context。
-func (s *service) startJobClaimRenewal(ctx context.Context, sessionID, claimToken string) (context.Context, func() error, error) {
-	const claimTTL = 30 * time.Second
-	const renewalInterval = 10 * time.Second
-
-	renewCtx, cancel := context.WithCancelCause(ctx)
-	renew := func() error {
-		requestCtx, stop := context.WithTimeout(renewCtx, renewalInterval)
-		defer stop()
-		ok, err := s.store.RenewJobClaim(requestCtx, sessionID, claimToken, claimTTL)
-		if err != nil {
-			return fmt.Errorf("renew job claim: %w", err)
-		}
-		if !ok {
-			return errors.New("job claim is no longer valid")
-		}
-		return nil
-	}
-	// 认领后立即确认锁有效，后续读取和处理共用受续约控制的 Context。
-	if err := renew(); err != nil {
-		cancel(err)
-		return nil, nil, err
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("Job claim renewal panicked", "panic", recovered, "stack", string(debug.Stack()))
-				cancel(fmt.Errorf("job claim renewal panicked: %v", recovered))
-			}
-		}()
-		ticker := time.NewTicker(renewalInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-renewCtx.Done():
-				return
-			case <-ticker.C:
-				if err := renew(); err != nil {
-					cancel(err)
-					return
-				}
-			}
-		}
-	}()
-	stopped := errors.New("job claim renewal stopped")
-	stopRenewal := func() error {
-		cancel(stopped)
-		<-done
-		if cause := context.Cause(renewCtx); cause != stopped {
-			return cause
-		}
-		return nil
-	}
-	return renewCtx, stopRenewal, nil
 }

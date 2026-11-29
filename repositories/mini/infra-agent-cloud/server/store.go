@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	redisstore "infra-agent-cloud/internal/store/redis"
 	"infra-agent-cloud/protocol"
 
 	"github.com/redis/go-redis/v9"
@@ -63,11 +62,11 @@ type Store interface {
 	// SessionID 对应的调度记录已存在时直接成功，不重复入队，也不覆盖已有记录。
 	// Redis 实现通过 Lua 原子保存记录和队列成员；数据库实现须使用 SessionID 唯一约束。
 	EnqueueRecord(ctx context.Context, record *Record) error
-	// ListPendingJobIDs 按入队顺序返回待调度记录的标识，当前使用 SessionID。
-	ListPendingJobIDs(ctx context.Context) ([]string, error)
-	// ClaimJob 获取指定记录的独立调度锁，未获取到时返回空 token 和 nil。
-	// ttl 仅控制调度锁的有效期，不设置 调度记录的过期时间，也不移除队列成员。
-	ClaimJob(ctx context.Context, sessionID string, ttl time.Duration) (string, error)
+	// ListPendingSessionIDs 按入队顺序返回待调度的 Session ID。
+	ListPendingSessionIDs(ctx context.Context) ([]string, error)
+	// ClaimRecord 获取指定记录的独立调度锁，未获取到时返回空 token 和 nil。
+	// ttl 仅控制调度锁的有效期。
+	ClaimRecord(ctx context.Context, sessionID string, ttl time.Duration) (string, error)
 	// GetRecord 按 SessionID 查询最新调度记录，包含调度状态和执行归属；不存在时返回 nil, nil。
 	// 调度流程先获取锁再读取，其他查询场景无需获取调度锁。
 	GetRecord(ctx context.Context, sessionID string) (*Record, error)
@@ -84,8 +83,8 @@ type Store interface {
 	// 从待调度集合移除 SessionID，并将调度记录保留 24 小时；重复确认可安全重试。
 	// 锁失效、记录不存在或状态不符返回 false, nil；不释放执行租约、容量或调度锁。
 	AcknowledgeJobDispatch(ctx context.Context, sessionID, claimToken string) (bool, error)
-	// RenewJobClaim 校验独立调度锁的 token 后按 ttl 续期，锁失效时返回 false, nil。
-	RenewJobClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error)
+	// RenewRecordClaim 校验独立调度锁的 token 后按 ttl 续期，锁失效时返回 false, nil。
+	RenewRecordClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error)
 	// ReleaseJobClaim 仅删除 token 匹配的调度锁，锁不存在或已换持有者时不删除。
 	ReleaseJobClaim(ctx context.Context, sessionID, token string) error
 	// FailJob 在同一事务中校验领取 token 和有效期，将调度记录及对应 Session 标记为失败并保存原因。
@@ -125,15 +124,24 @@ type Store interface {
 	PublishCommand(ctx context.Context, command *RunnerCommand) error
 }
 
-// store 是统一存储入口，数据库连接及接口方法后续补充。
-type store struct {
-	redis         *redis.Client
-	dispatchRedis redisstore.Redis
+type recordQueue interface {
+	RecordKey(sessionID string) string
+	PendingRecordsKey() string
+	EnqueueRecord(ctx context.Context, record *Record) error
+	ListPendingSessionIDs(ctx context.Context) ([]string, error)
+	ClaimRecord(ctx context.Context, sessionID string, ttl time.Duration) (string, error)
+	RenewRecordClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error)
 }
 
-// NewStore 注入 Redis 客户端，客户端由调用方创建和关闭。
-func NewStore(client *redis.Client) *store {
-	return &store{redis: client, dispatchRedis: redisstore.NewRedis(client, "")}
+// store 是统一存储入口，数据库连接及接口方法后续补充。
+type store struct {
+	recordQueue
+	redis *redis.Client
+}
+
+// NewStore 注入 Redis 客户端和待调度队列，客户端由调用方创建和关闭。
+func NewStore(client *redis.Client, queue recordQueue) *store {
+	return &store{recordQueue: queue, redis: client}
 }
 
 const (
@@ -144,55 +152,7 @@ const (
 	runnerMaintenanceKeyPrefix = "infra-agent-cloud:maintenance:"
 	runnerJobsKeyPrefix        = "infra-agent-cloud:runner:jobs:"
 	runnerJobsMaxLen           = 10000
-	jobRetentionSeconds        = 24 * 60 * 60
 )
-
-var saveRecordScript = redis.NewScript(`
--- 校验当前调度锁，阻止已失去处理权的调度器覆盖记录。
-if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
--- 保存调用方准备好的状态和固定消息，保留待调度集合成员及当前锁。
-redis.call('SET', KEYS[1], ARGV[2])
-return 1
-`)
-
-var cancelQueuedJobScript = redis.NewScript(`
--- 仅在排队阶段取消，不能覆盖已经形成固定消息的投递阶段。
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local record = cjson.decode(raw)
-if record.Status == 'cancelled' then return 1 end
-if record.Status ~= 'queued' then return 0 end
-record.Status = 'cancelled'
-redis.call('SET', KEYS[1], cjson.encode(record))
--- 使旧调度器的带 token 保存失效，pending 成员仍保留供后续收尾。
-redis.call('DEL', KEYS[2])
-return 1
-`)
-
-var acknowledgeJobDispatchScript = redis.NewScript(`
--- KEYS：1 为调度记录，2 为调度锁，3 为待调度集合。
--- ARGV：1 为锁 token，2 为 SessionID，3 为调度记录保留秒数。
-if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
--- 读取存储中的最新状态，不能移除仍在排队或投递的记录。
-local record = cjson.decode(raw)
-if record.Status ~= 'dispatched' and record.Status ~= 'failed' and record.Status ~= 'cancelled' then return 0 end
--- 只结束调度；完整记录短期保留，执行租约、容量和调度锁由各自流程处理。
-redis.call('ZREM', KEYS[3], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1
-`)
-
-var renewJobClaimScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-return redis.call('PEXPIRE', KEYS[1], ARGV[2])
-`)
-
-var releaseJobClaimScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-return redis.call('DEL', KEYS[1])
-`)
 
 var releaseExecutionLeaseScript = redis.NewScript(`
 local raw = redis.call('GET', KEYS[1])
@@ -252,103 +212,6 @@ redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[4], '*', 'payload', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[1], 'PX', math.max(86400000, tonumber(ARGV[2]) - nowMs))
 return 1
 `)
-
-// EnqueueRecord 按 SessionID 原子去重，保存调度记录并按 QueuedAt 加入待调度集合。
-func (s *store) EnqueueRecord(ctx context.Context, record *Record) error {
-	data, err := json.Marshal(record)
-	if err != nil {
-		return fmt.Errorf("marshal dispatch record: %w", err)
-	}
-	_, err = s.dispatchRedis.EnqueueDispatch(ctx, record.SessionID, record.QueuedAt, data)
-	return err
-}
-
-func (s *store) ListPendingJobIDs(ctx context.Context) ([]string, error) {
-	return s.redis.ZRange(ctx, redisstore.JobQueueKey, 0, -1).Result()
-}
-
-// ClaimJob 为指定记录获取独立调度锁，token 在内部生成。
-func (s *store) ClaimJob(ctx context.Context, sessionID string, ttl time.Duration) (string, error) {
-	token := rand.Text()
-	key := redisstore.JobKeyPrefix + sessionID + ":claim"
-	ok, err := s.redis.SetNX(ctx, key, token, ttl).Result()
-	if err != nil {
-		return "", fmt.Errorf("claim job: %w", err)
-	}
-	if !ok {
-		return "", nil
-	}
-	return token, nil
-}
-
-func (s *store) GetRecord(ctx context.Context, sessionID string) (*Record, error) {
-	data, err := s.redis.Get(ctx, redisstore.JobKeyPrefix+sessionID).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get dispatch record: %w", err)
-	}
-	var record Record
-	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, fmt.Errorf("decode dispatch record: %w", err)
-	}
-	return &record, nil
-}
-
-// SaveRecord 通过 Lua 校验调度锁 token，并写入完整调度记录。
-func (s *store) SaveRecord(ctx context.Context, record *Record, claimToken string) (bool, error) {
-	data, err := json.Marshal(record)
-	if err != nil {
-		return false, fmt.Errorf("marshal dispatch record: %w", err)
-	}
-	key := redisstore.JobKeyPrefix + record.SessionID
-	result, err := saveRecordScript.Run(ctx, s.redis, []string{key, key + ":claim"}, claimToken, string(data)).Int64()
-	if err != nil {
-		return false, fmt.Errorf("save dispatch record: %w", err)
-	}
-	return result == 1, nil
-}
-
-// CancelQueuedJob 不依赖调用方持有调度锁，以状态条件更新和锁失效阻止继续准备。
-func (s *store) CancelQueuedJob(ctx context.Context, sessionID string) (bool, error) {
-	key := redisstore.JobKeyPrefix + sessionID
-	result, err := cancelQueuedJobScript.Run(ctx, s.redis, []string{key, key + ":claim"}).Int64()
-	if err != nil {
-		return false, fmt.Errorf("cancel queued job: %w", err)
-	}
-	return result == 1, nil
-}
-
-// AcknowledgeJobDispatch 通过 Lua 校验调度锁及最新状态，并完成队列移除和记录过期设置。
-func (s *store) AcknowledgeJobDispatch(ctx context.Context, sessionID, claimToken string) (bool, error) {
-	key := redisstore.JobKeyPrefix + sessionID
-	result, err := acknowledgeJobDispatchScript.Run(ctx, s.redis,
-		[]string{key, key + ":claim", redisstore.JobQueueKey},
-		claimToken, sessionID, jobRetentionSeconds,
-	).Int64()
-	if err != nil {
-		return false, fmt.Errorf("acknowledge job dispatch: %w", err)
-	}
-	return result == 1, nil
-}
-
-func (s *store) RenewJobClaim(ctx context.Context, sessionID, token string, ttl time.Duration) (bool, error) {
-	key := redisstore.JobKeyPrefix + sessionID + ":claim"
-	result, err := renewJobClaimScript.Run(ctx, s.redis, []string{key}, token, ttl.Milliseconds()).Int64()
-	if err != nil {
-		return false, fmt.Errorf("renew job claim: %w", err)
-	}
-	return result == 1, nil
-}
-
-func (s *store) ReleaseJobClaim(ctx context.Context, sessionID, token string) error {
-	key := redisstore.JobKeyPrefix + sessionID + ":claim"
-	if err := releaseJobClaimScript.Run(ctx, s.redis, []string{key}, token).Err(); err != nil {
-		return fmt.Errorf("release job claim: %w", err)
-	}
-	return nil
-}
 
 func (s *store) GetExecutionLease(ctx context.Context, sessionID string) (*ExecutionLease, error) {
 	data, err := s.redis.Get(ctx, executionLeaseKeyPrefix+sessionID).Bytes()
