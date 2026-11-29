@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"infra-agent-cloud/protocol"
 )
 
 // Run 是公共执行入口，commands 为可选的执行中输入，普通模式传 nil。
-func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, emit func(Event) error) (*Result, error) {
+func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, emit func(protocol.ExecutorEvent) error) (*Result, error) {
 	publisher := eventPublisher{
 		schemaVersion: spec.SchemaVersion,
 		executionID:   spec.ExecutionID,
@@ -23,12 +25,12 @@ func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan Stee
 	if result == nil {
 		result = &Result{}
 	}
-	kind := EventTypeCompleted
+	kind := protocol.EventTypeCompleted
 	if errors.Is(ctx.Err(), context.Canceled) {
-		kind = EventTypeStopped
+		kind = protocol.EventTypeStopped
 		runErr = context.Cause(ctx)
 	} else if runErr != nil {
-		kind = EventTypeFailed
+		kind = protocol.EventTypeFailed
 		result.Error = runErr.Error()
 	}
 	// 取消后仍尝试写出终态。若先前写入已失败，发布器会返回首次错误。
@@ -38,7 +40,7 @@ func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan Stee
 	return result, runErr
 }
 
-func runEngine(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, publish func(EventType, map[string]any) error) (*Result, error) {
+func runEngine(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, publish func(protocol.EventType, map[string]any) error) (*Result, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
@@ -49,7 +51,7 @@ func runEngine(ctx context.Context, spec *Spec, secrets *Secrets, commands <-cha
 	default:
 		return nil, fmt.Errorf("unsupported engine: %q", spec.Engine)
 	}
-	if err := publish(EventTypeStarted, nil); err != nil {
+	if err := publish(protocol.EventTypeStarted, nil); err != nil {
 		return nil, err
 	}
 
@@ -69,7 +71,7 @@ func runEngine(ctx context.Context, spec *Spec, secrets *Secrets, commands <-cha
 	return runEngineProcess(ctx, engine, command, spec, commands, publish)
 }
 
-func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand, spec *Spec, commands <-chan SteerCommand, publish func(EventType, map[string]any) error) (result *Result, runErr error) {
+func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand, spec *Spec, commands <-chan SteerCommand, publish func(protocol.EventType, map[string]any) error) (result *Result, runErr error) {
 	sessionLog, err := openSessionLog(spec)
 	if err != nil {
 		return nil, err
@@ -117,9 +119,9 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 	var sessionID string
 	var mcpStatus *EngineMCPStatus
 	outputErrors := make(chan error, 2)
-	stream := func(pipe io.ReadCloser, kind EventType, filter func(string) *string) {
+	stream := func(pipe io.ReadCloser, kind protocol.EventType, filter func(string) *string) {
 		err := readEngineOutput(pipe, func(data string) error {
-			if kind == EventTypeStdout {
+			if kind == protocol.EventTypeStdout {
 				stdoutLog.WriteString(data)
 				if id := engine.ParseSessionID(data); id != "" {
 					sessionID = id
@@ -141,7 +143,7 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 			if err := publish(kind, payload); err != nil {
 				return err
 			}
-			if kind != EventTypeStdout {
+			if kind != protocol.EventTypeStdout {
 				return nil
 			}
 			if status := engine.ParseMCPStatus(data); status != nil {
@@ -152,7 +154,7 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 				if output.Replace {
 					payload["replace"] = true
 				}
-				if err := publish(EventTypeChannelOutput, payload); err != nil {
+				if err := publish(protocol.EventTypeChannelOutput, payload); err != nil {
 					return err
 				}
 			}
@@ -177,7 +179,7 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 	if filter, ok := engine.(EngineErrorLogFilter); ok {
 		stderrFilter = filter.FilterErrorLine
 	}
-	go stream(stderr, EventTypeStderr, stderrFilter)
+	go stream(stderr, protocol.EventTypeStderr, stderrFilter)
 	var stopSteer context.CancelFunc
 	var commandErrors chan error
 	if spec.SteerPromptMode == SteerPromptModeSteer {
@@ -189,7 +191,7 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 			err = errors.New("engine returned an incomplete steer session")
 		}
 		if err == nil {
-			err = publish(EventTypeExecutorReady, map[string]any{"steerPromptMode": SteerPromptModeSteer})
+			err = publish(protocol.EventTypeExecutorReady, map[string]any{"steerPromptMode": SteerPromptModeSteer})
 		}
 		if err != nil {
 			cancel()
@@ -215,7 +217,7 @@ func runEngineProcess(ctx context.Context, engine Engine, command EngineCommand,
 			commandErrors <- err
 		}()
 	}
-	go stream(stdout, EventTypeStdout, stdoutFilter)
+	go stream(stdout, protocol.EventTypeStdout, stdoutFilter)
 	// Wait 会关闭输出管道，须等两路读取结束后再调用。
 	outputErr := errors.Join(<-outputErrors, <-outputErrors)
 	if stopSteer != nil {

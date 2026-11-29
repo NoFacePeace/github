@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"infra-agent-cloud/executor"
+	"infra-agent-cloud/protocol"
 )
 
 const (
@@ -95,7 +96,7 @@ func run() (int, error) {
 
 	// 5. 准备事件输出回调：将统一事件编码为 JSONL 写入 stdout，诊断信息写入 stderr。
 	encoder := json.NewEncoder(os.Stdout)
-	emit := func(event executor.Event) error {
+	emit := func(event protocol.ExecutorEvent) error {
 		return encoder.Encode(event)
 	}
 	// 6. 调用执行入口，传入执行参数、Context、敏感配置、事件回调和可选控制消息通道。

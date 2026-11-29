@@ -25,21 +25,6 @@ type Runner struct {
 
 // New 根据配置创建 Runner。
 func New(cfg Config, client Client, store Store, executionRuntime runtime.Runtime) *Runner {
-	defaults := DefaultConfig()
-	if cfg.Heartbeat.Interval <= 0 {
-		cfg.Heartbeat.Interval = defaults.Heartbeat.Interval
-	}
-	if cfg.Heartbeat.TTL <= 0 {
-		cfg.Heartbeat.TTL = defaults.Heartbeat.TTL
-	}
-	if cfg.Lifecycle.ShutdownTimeout <= 0 {
-		cfg.Lifecycle.ShutdownTimeout = defaults.Lifecycle.ShutdownTimeout
-	}
-	if cfg.Lease.MaxRetryDelay <= 0 {
-		cfg.Lease.MaxRetryDelay = defaults.Lease.MaxRetryDelay
-	}
-	cfg.Engines = append([]string(nil), cfg.Engines...)
-	cfg.Capacity = max(1, cfg.Capacity)
 	heartbeat := protocol.Heartbeat{
 		RunnerID:   cfg.RunnerID,
 		InstanceID: rand.Text(),
@@ -61,24 +46,20 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := r.store.PublishHeartbeat(ctx, r.heartbeat, r.config.Heartbeat.TTL); err != nil {
 		return err
 	}
-	jobsDone := make(chan struct{})
-	go func() {
-		defer close(jobsDone)
+	var consumers sync.WaitGroup
+	consumers.Go(func() {
 		r.consumeJobs(ctx)
-	}()
-	commandsDone := make(chan struct{})
-	go func() {
-		defer close(commandsDone)
+	})
+	consumers.Go(func() {
 		r.consumeCommands(ctx)
-	}()
+	})
 	defer func() {
-		<-jobsDone
+		consumers.Wait()
 		shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), r.config.Lifecycle.ShutdownTimeout)
 		defer stop()
 		if err := r.stopExecutions(shutdownCtx); err != nil {
 			slog.Error("Failed to stop active executions", "error", err)
 		}
-		<-commandsDone
 	}()
 	ticker := time.NewTicker(r.config.Heartbeat.Interval)
 	defer ticker.Stop()

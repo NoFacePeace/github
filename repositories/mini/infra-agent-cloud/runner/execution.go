@@ -2,13 +2,15 @@ package runner
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"infra-agent-cloud/executor"
@@ -16,10 +18,25 @@ import (
 	"infra-agent-cloud/runtime"
 )
 
-type executionEventPublisher func(ctx context.Context, kind protocol.EventType, payload protocol.EventPayload, cause error) error
+// startExecution 启动 Executor，成功后由后台协程收尾并注销执行。
+func (r *Runner) startExecution(execution *activeExecution) error {
+	ctx, job := execution.ctx, execution.job
+	credentials, err := r.client.ClaimSecrets(ctx, job)
+	if err != nil {
+		return fmt.Errorf("claim execution secrets: %w", err)
+	}
+	expiresAt, err := r.renew(ctx, job)
+	if err != nil {
+		return err
+	}
 
-// startExecution 只在 Executor 启动成功时返回非空的收尾函数。
-func (r *Runner) startExecution(ctx context.Context, job *protocol.Job, secrets *executor.Secrets, publish executionEventPublisher) (func() error, error) {
+	execution.workers.Go(func() {
+		if err := r.startExecutionRenewal(ctx, job, expiresAt); err != nil {
+			execution.cancel()
+			slog.Error("Execution lease renewal stopped", "executionID", job.MessageID, "error", err)
+		}
+	})
+
 	spec := &executor.Spec{
 		SchemaVersion:   "1",
 		ExecutionID:     job.MessageID,
@@ -30,45 +47,59 @@ func (r *Runner) startExecution(ctx context.Context, job *protocol.Job, secrets 
 		ResumeSessionID: job.ExecutorSessionID,
 		Config:          executor.Config{Model: job.Model, SystemPrompt: job.SystemPrompt},
 	}
-	kind := protocol.EventTypeStopped
-	var cause error
-	if ctx.Err() == nil {
-		handle, err := r.runtime.Start(ctx, spec, secrets)
-		switch {
-		case err == nil:
-			return func() error {
-				event, err := r.consumeExecution(ctx, job, spec, handle, publish)
-				if err != nil {
-					return errors.Join(err, publish(ctx, protocol.EventTypeFailed, protocol.EventPayload{}, err))
-				}
-				var terminalErr error
-				if event.Error != "" {
-					terminalErr = errors.New(event.Error)
-				}
-				return publish(ctx, event.Type, event.Payload, terminalErr)
-			}, nil
-		case ctx.Err() == nil:
-			kind = protocol.EventTypeFailed
-			cause = err
+	var secrets *executor.Secrets
+	if credentials != nil {
+		secrets = &executor.Secrets{
+			SchemaVersion:  spec.SchemaVersion,
+			ExecutionID:    spec.ExecutionID,
+			ProviderAPIKey: credentials.ProviderAPIKey,
+			CodexAuthJSON:  credentials.CodexAuthJSON,
 		}
 	}
-	return nil, publish(ctx, kind, protocol.EventPayload{}, cause)
+	handle, err := r.runtime.Start(ctx, spec, secrets)
+	if err != nil {
+		return err
+	}
+	execution.handle = handle
+
+	go func() {
+		defer r.unregisterExecution(execution)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("Execution panicked", "executionID", job.MessageID, "panic", recovered, "stack", string(debug.Stack()))
+			}
+		}()
+
+		if err := r.consumeExecution(execution); err != nil {
+			slog.Error("Failed to finish execution", "executionID", job.MessageID, "error", err)
+		}
+	}()
+	return nil
 }
 
-type executionOutput struct {
-	terminal   protocol.Event
-	err        error
-	publishErr error
-}
+func (r *Runner) consumeExecution(execution *activeExecution) (err error) {
+	ctx, job := execution.ctx, execution.job
+	handle := execution.handle
+	var kind protocol.EventType
+	defer func() {
+		if err != nil {
+			kind = protocol.EventTypeFailed
+		}
+		if kind != "" {
+			err = errors.Join(err, r.publishEvent(ctx, execution, kind, nil, err))
+		}
+	}()
 
-func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *executor.Spec, handle *runtime.Execution, publish executionEventPublisher) (protocol.Event, error) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stdout := make(chan executionOutput, 1)
+	// 停止 Executor 时继续转发 stdout，直到输出读完或收尾超时。
+	outputCtx, stopOutput := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopOutput()
+	stdout := make(chan error, 1)
 	go func() {
-		output := r.readExecutionEvents(waitCtx, spec, handle.Stdout, publish)
-		stdout <- output
-		if output.err != nil || output.publishErr != nil {
+		err := r.readExecutionOutput(outputCtx, execution, handle.Stdout)
+		stdout <- err
+		if err != nil {
 			cancel()
 		}
 	}()
@@ -81,7 +112,7 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 		}
 	}()
 
-	exitCode, waitErr := handle.Wait(waitCtx)
+	exitCode, waitErr := r.runtime.Wait(waitCtx, handle)
 	if waitErr != nil {
 		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		stopErr := r.runtime.Stop(stopCtx, handle)
@@ -89,7 +120,7 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 		stop()
 		if waitErr != nil {
 			closeExecutionOutput(handle)
-			return protocol.Event{}, fmt.Errorf("stop executor: %w", errors.Join(stopErr, waitErr))
+			return fmt.Errorf("stop executor: %w", errors.Join(stopErr, waitErr))
 		}
 		if stopErr != nil {
 			slog.Warn("Executor exited after a stop error", "executionID", job.MessageID, "error", stopErr)
@@ -99,12 +130,13 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 	cleanupCtx, cleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cleanup()
 	defer closeExecutionOutput(handle)
-	var output executionOutput
+	var stdoutErr error
 	var stderrErr error
 	select {
-	case output = <-stdout:
+	case stdoutErr = <-stdout:
 	case <-cleanupCtx.Done():
-		output.err = errors.New("executor stdout did not close")
+		stopOutput()
+		stdoutErr = errors.New("executor stdout did not close")
 	}
 	select {
 	case stderrErr = <-stderr:
@@ -112,81 +144,35 @@ func (r *Runner) consumeExecution(ctx context.Context, job *protocol.Job, spec *
 		stderrErr = errors.New("executor stderr did not close")
 	}
 	if err := r.runtime.Destroy(cleanupCtx, handle); err != nil {
-		return protocol.Event{}, fmt.Errorf("destroy execution: %w", errors.Join(err, output.publishErr))
+		return fmt.Errorf("destroy execution: %w", errors.Join(err, stdoutErr))
 	}
 	if stderrErr != nil {
 		slog.Warn("Failed to drain executor stderr", "executionID", job.MessageID, "error", stderrErr)
 	}
-	if output.publishErr != nil {
-		return protocol.Event{}, output.publishErr
-	}
-	if output.err == nil && output.terminal.Type == protocol.EventTypeCompleted && exitCode == 0 {
-		return output.terminal, nil
+	if stdoutErr != nil {
+		return stdoutErr
 	}
 	if ctx.Err() != nil {
-		if output.terminal.Type == protocol.EventTypeStopped {
-			return output.terminal, nil
-		}
-		return protocol.Event{Type: protocol.EventTypeStopped}, nil
+		kind = protocol.EventTypeStopped
+	} else if exitCode != 0 {
+		return fmt.Errorf("executor exited with code %d", exitCode)
+	} else {
+		kind = protocol.EventTypeCompleted
 	}
-	if output.err != nil {
-		return protocol.Event{Type: protocol.EventTypeFailed, Error: output.err.Error()}, nil
-	}
-	if output.terminal.Type == protocol.EventTypeCompleted {
-		return protocol.Event{
-			Type:  protocol.EventTypeFailed,
-			Error: fmt.Sprintf("executor exited with code %d after reporting completion", exitCode),
-		}, nil
-	}
-	return output.terminal, nil
+	return nil
 }
 
-func (r *Runner) readExecutionEvents(ctx context.Context, spec *executor.Spec, stream io.Reader, publish executionEventPublisher) (output executionOutput) {
-	reader := bufio.NewReader(stream)
-	for seq := int64(1); ; seq++ {
-		line, err := reader.ReadBytes('\n')
-		if len(line) == 0 && errors.Is(err, io.EOF) {
-			if output.terminal.Type == "" {
-				output.err = errors.New("executor exited without a terminal event")
-			}
-			return output
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			output.err = fmt.Errorf("read executor event: %w", err)
-			return output
-		}
-		var event executor.Event
-		decoder := json.NewDecoder(bytes.NewReader(line))
-		decoder.UseNumber()
-		if decoder.Decode(&event) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
-			event.ExecutionID != spec.ExecutionID || event.SchemaVersion != spec.SchemaVersion ||
-			event.Seq != seq || event.Type == "" || output.terminal.Type != "" {
-			output.err = fmt.Errorf("invalid executor event at sequence %d", seq)
-			return output
-		}
-		switch event.Type {
-		case executor.EventTypeCompleted, executor.EventTypeFailed, executor.EventTypeStopped:
-			result, err := json.Marshal(event.Payload["result"])
-			final := protocol.Event{Type: protocol.EventType(event.Type), Payload: protocol.EventPayload{Output: &event}}
-			if err != nil || json.Unmarshal(result, &final.Payload.Result) != nil || final.Payload.Result == nil {
-				output.err = errors.New("invalid executor terminal result")
-				return output
-			}
-			final.Error = final.Payload.Result.Error
-			output.terminal = final
-		default:
-			kind := protocol.EventTypeOutput
-			if event.Type == executor.EventTypeStarted {
-				kind = protocol.EventTypeStarted
-			}
-			if ctx.Err() == nil {
-				if err := publish(ctx, kind, protocol.EventPayload{Output: &event}, nil); err != nil && ctx.Err() == nil {
-					output.publishErr = fmt.Errorf("publish executor event: %w", err)
-					return output
-				}
-			}
+func (r *Runner) readExecutionOutput(ctx context.Context, execution *activeExecution, stream io.Reader) error {
+	scanner := bufio.NewScanner(stream)
+	// 保持 Reader 对长事件行的支持，避免 Scanner 默认的 64 KiB 限制。
+	scanner.Buffer(nil, math.MaxInt)
+	for scanner.Scan() {
+		payload := map[string]any{"data": scanner.Text()}
+		if err := r.publishEvent(ctx, execution, protocol.EventTypeStdout, payload, nil); err != nil {
+			return fmt.Errorf("publish executor stdout: %w", err)
 		}
 	}
+	return scanner.Err()
 }
 
 func closeExecutionOutput(handle *runtime.Execution) {
@@ -199,25 +185,39 @@ func closeExecutionOutput(handle *runtime.Execution) {
 
 // activeExecution 记录本轮执行的归属和取消入口，关闭 done 表示已完成收尾。
 type activeExecution struct {
-	job    *protocol.Job
-	cancel context.CancelFunc
-	done   chan struct{}
+	job     *protocol.Job
+	handle  *runtime.Execution
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	workers sync.WaitGroup
+	seq     atomic.Int64
 }
 
-func (r *Runner) registerExecution(job *protocol.Job, cancel context.CancelFunc) (func(), error) {
+func newExecution(ctx context.Context, job *protocol.Job) *activeExecution {
+	executionCtx, cancel := context.WithCancel(ctx)
+	return &activeExecution{job: job, ctx: executionCtx, cancel: cancel, done: make(chan struct{})}
+}
+
+func (r *Runner) registerExecution(execution *activeExecution) error {
 	r.activeMu.Lock()
 	defer r.activeMu.Unlock()
-	if _, exists := r.active[job.SessionID]; exists {
-		return nil, errors.New("session is already executing")
+	sessionID := execution.job.SessionID
+	if _, exists := r.active[sessionID]; exists {
+		return errors.New("session is already executing")
 	}
-	active := &activeExecution{job: job, cancel: cancel, done: make(chan struct{})}
-	r.active[job.SessionID] = active
-	return func() {
-		r.activeMu.Lock()
-		defer r.activeMu.Unlock()
-		delete(r.active, job.SessionID)
-		close(active.done)
-	}, nil
+	r.active[sessionID] = execution
+	return nil
+}
+
+func (r *Runner) unregisterExecution(execution *activeExecution) {
+	execution.cancel()
+	execution.workers.Wait()
+
+	r.activeMu.Lock()
+	defer r.activeMu.Unlock()
+	delete(r.active, execution.job.SessionID)
+	close(execution.done)
 }
 
 func (r *Runner) stopExecution(ctx context.Context, command *Command) error {

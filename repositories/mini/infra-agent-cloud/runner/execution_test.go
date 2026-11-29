@@ -23,6 +23,7 @@ func TestRunnerExecutionFlow(t *testing.T) {
 		exitCode      int
 		expired       bool
 		reject        bool
+		failStart     bool
 		failFinal     bool
 		failFailure   bool
 		rejectSecrets bool
@@ -31,18 +32,23 @@ func TestRunnerExecutionFlow(t *testing.T) {
 		{
 			name:  "completed",
 			final: `{"schemaVersion":"1","executionId":"execution","seq":3,"type":"completed","payload":{"result":{"exitCode":0,"text":"done"}}}`,
-			want:  []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "started", "output", "destroy", "completed"},
+			want:  []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "stdout", "destroy", "completed"},
 		},
 		{
-			name:     "missing terminal",
+			name:  "terminal event larger than the default scanner limit",
+			final: `{"schemaVersion":"1","executionId":"execution","seq":3,"type":"completed","payload":{"result":{"exitCode":0,"text":"` + strings.Repeat("x", 64*1024) + `"}}}`,
+			want:  []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "stdout", "destroy", "completed"},
+		},
+		{
+			name:     "nonzero executor exit",
 			exitCode: 1,
-			want:     []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "started", "output", "destroy", "failed"},
+			want:     []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "destroy", "failed"},
 		},
 		{
 			name:      "terminal delivery failed",
 			final:     `{"schemaVersion":"1","executionId":"execution","seq":3,"type":"completed","payload":{"result":{"exitCode":0,"text":"done"}}}`,
 			failFinal: true,
-			want:      []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "started", "output", "destroy", "completed"},
+			want:      []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "ack", "stdout", "stdout", "stdout", "destroy", "completed"},
 		},
 		{
 			name:    "lease expired",
@@ -60,6 +66,11 @@ func TestRunnerExecutionFlow(t *testing.T) {
 			want:   []string{"heartbeat", "claim", "accepted", "secrets", "renew", "failed", "ack"},
 		},
 		{
+			name:      "executor startup failed",
+			failStart: true,
+			want:      []string{"heartbeat", "claim", "accepted", "secrets", "renew", "start", "failed", "ack"},
+		},
+		{
 			name:        "lease rejection event delivery failed",
 			reject:      true,
 			failFailure: true,
@@ -71,6 +82,14 @@ func TestRunnerExecutionFlow(t *testing.T) {
 			defer cancel()
 			var calls []string
 			record := func(call string) { calls = append(calls, call) }
+			var stdout []string
+			outputLines := []string{
+				`{"schemaVersion":"1","executionId":"execution","seq":1,"type":"started"}`,
+				"  plain executor output  ",
+			}
+			if tc.final != "" {
+				outputLines = append(outputLines, tc.final)
+			}
 			job := &protocol.Job{
 				MessageID: "execution", TaskID: "task", SessionID: "session", RunnerID: "runner",
 				LeaseID: "lease", LeaseExpiresAt: time.Now().Add(time.Minute),
@@ -80,9 +99,10 @@ func TestRunnerExecutionFlow(t *testing.T) {
 				job.LeaseExpiresAt = time.Now().Add(-time.Minute)
 			}
 			acknowledged := make(chan struct{})
-			startupOnly := tc.reject || tc.expired || tc.rejectSecrets
+			startupOnly := tc.reject || tc.expired || tc.rejectSecrets || tc.failStart
 			store := &executionTestStore{
 				jobs: []*protocol.Job{job}, record: record, failFinal: tc.failFinal, failFailure: tc.failFailure,
+				onStdout: func(data string) { stdout = append(stdout, data) },
 				onAck: func(string) {
 					close(acknowledged)
 					if startupOnly {
@@ -99,26 +119,38 @@ func TestRunnerExecutionFlow(t *testing.T) {
 			process := &executionTestRuntime{
 				record: record,
 				start: func(spec *executor.Spec, secrets *executor.Secrets) (*runtime.Execution, error) {
+					if tc.failStart {
+						return nil, errors.New("executor startup failed")
+					}
 					if spec.ExecutionID != job.MessageID || spec.ResumeSessionID != job.ExecutorSessionID ||
-						spec.Prompt != job.Prompt || secrets.ExecutionID != spec.ExecutionID {
+						spec.Prompt != job.Prompt || secrets == nil || secrets.ExecutionID != spec.ExecutionID ||
+						secrets.SchemaVersion != spec.SchemaVersion || secrets.ProviderAPIKey != "test-key" ||
+						secrets.CodexAuthJSON != "{}" {
 						return nil, errors.New("incorrect spec or secrets")
 					}
 					return &runtime.Execution{
-						Stdout: io.MultiReader(waitForTestSignal{ctx, acknowledged}, strings.NewReader(`{"schemaVersion":"1","executionId":"execution","seq":1,"type":"started"}
-{"schemaVersion":"1","executionId":"execution","seq":2,"type":"channel_output"}
-`+tc.final)),
+						Stdout: io.MultiReader(waitForTestSignal{ctx, acknowledged}, strings.NewReader(strings.Join(outputLines, "\n"))),
 						Stderr: strings.NewReader("diagnostic"),
 						Wait:   func(context.Context) (int, error) { return tc.exitCode, nil },
 					}, nil
 				},
 			}
 
-			node := New(Config{RunnerID: job.RunnerID, Capacity: 1}, client, store, process)
+			cfg := DefaultConfig()
+			cfg.RunnerID = job.RunnerID
+			cfg.Capacity = 1
+			node := New(cfg, client, store, process)
 			if err := node.Run(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(calls, tc.want) {
 				t.Fatalf("calls = %v, want %v", calls, tc.want)
+			}
+			if startupOnly && len(node.active) != 0 {
+				t.Fatal("startup failure left an active execution registered")
+			}
+			if !startupOnly && !slices.Equal(stdout, outputLines) {
+				t.Fatal("stdout payload did not preserve the executor output lines")
 			}
 		})
 	}
@@ -191,7 +223,10 @@ func TestRunnerStartsNextJobBeforeFirstExecutionExits(t *testing.T) {
 		},
 		stop: func(context.Context) error { return nil },
 	}
-	node := New(Config{RunnerID: "runner", Capacity: 2}, &executionTestClient{record: record}, store, process)
+	cfg := DefaultConfig()
+	cfg.RunnerID = "runner"
+	cfg.Capacity = 2
+	node := New(cfg, &executionTestClient{record: record}, store, process)
 	if err := node.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +273,9 @@ func TestStopCommandWaitsForExecutionCleanup(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() { _ = output.Close(); _ = writer.Close() })
-	node := New(Config{RunnerID: job.RunnerID}, &executionTestClient{record: record}, &executionTestStore{record: record}, process)
+	cfg := DefaultConfig()
+	cfg.RunnerID = job.RunnerID
+	node := New(cfg, &executionTestClient{record: record}, &executionTestStore{record: record}, process)
 	if err := node.handleJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +286,7 @@ func TestStopCommandWaitsForExecutionCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"accepted", "secrets", "renew", "start", "stop", "destroy", "stopped"}; !slices.Equal(calls, want) {
+	if want := []string{"accepted", "secrets", "renew", "start", "stop", "stdout", "destroy", "stopped"}; !slices.Equal(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 }
@@ -261,6 +298,7 @@ type executionTestStore struct {
 	failFinal   bool
 	failFailure bool
 	onAck       func(string)
+	onStdout    func(string)
 	onTerminal  func()
 }
 
@@ -283,13 +321,19 @@ func (s *executionTestStore) ClaimCommand(context.Context) (*Command, error) {
 	return nil, nil
 }
 
-func (s *executionTestStore) PublishEvent(_ context.Context, event *protocol.Event) error {
+func (s *executionTestStore) PublishEvent(_ context.Context, event *protocol.RunnerEvent) error {
 	s.record(string(event.Type))
+	if event.Type == protocol.EventTypeStdout && s.onStdout != nil {
+		data, ok := event.Payload["data"].(string)
+		if !ok {
+			return errors.New("missing executor stdout data")
+		}
+		s.onStdout(data)
+	}
 	if s.onTerminal != nil && (event.Type == protocol.EventTypeCompleted || event.Type == protocol.EventTypeFailed) {
 		s.onTerminal()
 	}
-	if event.Type == protocol.EventTypeCompleted &&
-		(s.failFinal || event.Payload.Result == nil || event.Payload.Result.Text == nil || *event.Payload.Result.Text != "done") {
+	if event.Type == protocol.EventTypeCompleted && s.failFinal {
 		return errors.New("event delivery failed")
 	}
 	if event.Type == protocol.EventTypeFailed && s.failFailure {
@@ -320,18 +364,22 @@ func (c *executionTestClient) RenewExecution(context.Context, *protocol.Job) (ti
 	return time.Now().Add(time.Minute), nil
 }
 
-func (c *executionTestClient) ClaimSecrets(_ context.Context, job *protocol.Job) (*executor.Secrets, error) {
+func (c *executionTestClient) ClaimSecrets(context.Context, *protocol.Job) (*protocol.Secrets, error) {
 	c.record("secrets")
 	if c.rejectSecrets {
 		return nil, errors.New("secret claim rejected")
 	}
-	return &executor.Secrets{ExecutionID: job.MessageID}, nil
+	return &protocol.Secrets{ProviderAPIKey: "test-key", CodexAuthJSON: "{}"}, nil
 }
 
 type executionTestRuntime struct {
 	record func(string)
 	start  func(*executor.Spec, *executor.Secrets) (*runtime.Execution, error)
 	stop   func(context.Context) error
+}
+
+func (r *executionTestRuntime) Wait(ctx context.Context, handle *runtime.Execution) (int, error) {
+	return handle.Wait(ctx)
 }
 
 func (r *executionTestRuntime) Stop(ctx context.Context, _ *runtime.Execution) error {

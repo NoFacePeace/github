@@ -98,6 +98,10 @@ func (r *BwrapRuntime) Start(ctx context.Context, spec *executor.Spec, secrets *
 	return handle, nil
 }
 
+func (r *BwrapRuntime) Wait(ctx context.Context, handle *runtime.Execution) (int, error) {
+	return handle.Wait(ctx)
+}
+
 // Recover 预留 Runner 重启后的沙箱清理入口。
 func (r *BwrapRuntime) Recover(ctx context.Context) error {
 	return errors.New("bwrap recovery is not implemented")

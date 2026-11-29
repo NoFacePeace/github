@@ -17,7 +17,7 @@ const (
 // PublishEvent 将 Runner 的执行事件写入 Redis 事件流。
 //
 //   - Event Stream：infra-agent-cloud:runner:events
-func (r *Redis) PublishEvent(ctx context.Context, event *protocol.Event) error {
+func (r *Redis) PublishEvent(ctx context.Context, event *protocol.RunnerEvent) error {
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("marshal runner event: %w", err)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"infra-agent-cloud/protocol"
 )
 
 func TestRunDrainsOutputAfterInterrupt(t *testing.T) {
@@ -22,10 +24,10 @@ for i in 1 2 3 4 5; do /bin/sleep 1; done
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	spec := &Spec{Engine: "codex", SessionID: "test", Paths: Paths{Workspace: dir, Config: dir, Session: dir}}
-	var events []Event
-	result, err := Run(ctx, spec, nil, nil, func(event Event) error {
+	var events []protocol.ExecutorEvent
+	result, err := Run(ctx, spec, nil, nil, func(event protocol.ExecutorEvent) error {
 		events = append(events, event)
-		if event.Type == EventTypeStdout && event.Payload["data"] == "{\"type\":\"thread.started\",\"thread_id\":\"test\"}\n" {
+		if event.Type == protocol.EventTypeStdout && event.Payload["data"] == "{\"type\":\"thread.started\",\"thread_id\":\"test\"}\n" {
 			cancel()
 		}
 		return nil
@@ -33,11 +35,11 @@ for i in 1 2 3 4 5; do /bin/sleep 1; done
 	if !errors.Is(err, context.Canceled) || result.ExitCode == nil || *result.ExitCode != 0 || result.Text == nil || *result.Text != "interrupted" {
 		t.Fatalf("Run() = (%+v, %v)", result, err)
 	}
-	if len(events) != 5 || events[4].Type != EventTypeStopped {
+	if len(events) != 5 || events[4].Type != protocol.EventTypeStopped {
 		t.Fatalf("expected output before stopped, got %+v", events)
 	}
 	for _, event := range events[2:4] {
-		if event.Type == EventTypeStderr && event.Payload["data"] == "shutdown\n" {
+		if event.Type == protocol.EventTypeStderr && event.Payload["data"] == "shutdown\n" {
 			return
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"maps"
+
+	"infra-agent-cloud/protocol"
 )
 
 // SteerSession 保存初始化后的输出流和后续命令入口。
@@ -14,7 +16,7 @@ type SteerSession struct {
 }
 
 // consumeSteerCommands 顺序处理追加指令，并为重发的命令复用首次回执。
-func consumeSteerCommands(ctx context.Context, commands <-chan SteerCommand, steer func(context.Context, SteerCommand) (map[string]any, error), publish func(EventType, map[string]any) error) error {
+func consumeSteerCommands(ctx context.Context, commands <-chan SteerCommand, steer func(context.Context, SteerCommand) (map[string]any, error), publish func(protocol.EventType, map[string]any) error) error {
 	results := make(map[string]map[string]any)
 	for {
 		select {
@@ -35,7 +37,7 @@ func consumeSteerCommands(ctx context.Context, commands <-chan SteerCommand, ste
 				}
 				results[command.CommandID] = payload
 			}
-			if err := publish(EventTypeSteerResult, payload); err != nil {
+			if err := publish(protocol.EventTypeSteerResult, payload); err != nil {
 				return err
 			}
 		}

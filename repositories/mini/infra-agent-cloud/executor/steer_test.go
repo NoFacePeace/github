@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"infra-agent-cloud/protocol"
 )
 
 func TestConsumeSteerCommandsReusesReceipt(t *testing.T) {
@@ -25,8 +27,8 @@ func TestConsumeSteerCommandsReusesReceipt(t *testing.T) {
 	}
 
 	var receipts []map[string]any
-	publish := func(kind EventType, payload map[string]any) error {
-		if kind != EventTypeSteerResult {
+	publish := func(kind protocol.EventType, payload map[string]any) error {
+		if kind != protocol.EventTypeSteerResult {
 			t.Fatalf("unexpected event type %q", kind)
 		}
 		receipts = append(receipts, payload)
@@ -88,7 +90,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 if IFS= read -r leftover; then exit 2; fi
 `}}
 	spec := &Spec{SessionID: "test", SteerPromptMode: SteerPromptModeSteer, Prompt: "initial", Paths: Paths{Session: t.TempDir()}}
-	result, err := runEngineProcess(ctx, &eofSteerEngine{}, command, spec, nil, func(EventType, map[string]any) error { return nil })
+	result, err := runEngineProcess(ctx, &eofSteerEngine{}, command, spec, nil, func(protocol.EventType, map[string]any) error { return nil })
 	if err != nil || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("runEngineProcess() = (%+v, %v)", result, err)
 	}

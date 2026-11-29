@@ -7,7 +7,7 @@ import (
 	"infra-agent-cloud/protocol"
 )
 
-func (r *Runner) publishEvent(ctx context.Context, job *protocol.Job, seq int64, kind protocol.EventType, payload protocol.EventPayload, cause error) error {
+func (r *Runner) publishEvent(ctx context.Context, execution *activeExecution, kind protocol.EventType, payload map[string]any, cause error) error {
 	switch kind {
 	case protocol.EventTypeCompleted, protocol.EventTypeFailed, protocol.EventTypeStopped:
 		// 执行已取消时仍需上报终态。
@@ -15,8 +15,11 @@ func (r *Runner) publishEvent(ctx context.Context, job *protocol.Job, seq int64,
 		defer cancel()
 		ctx = finalCtx
 	}
-	event := &protocol.Event{
-		Seq:     seq,
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	event := &protocol.RunnerEvent{
+		Seq:     execution.seq.Add(1),
 		Payload: payload,
 		Type:    kind,
 	}
