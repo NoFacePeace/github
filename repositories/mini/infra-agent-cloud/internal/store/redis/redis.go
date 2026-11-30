@@ -15,20 +15,22 @@ import (
 //   - GetWorkspaceCleanupResult：查询工作区清理命令的结果。
 //   - CompleteWorkspaceCleanup：保存工作区清理命令的结果。
 type Redis struct {
-	client       *redis.Client
-	jobStreamKey string
-	jobGroup     string
-	jobConsumer  string
+	client        *redis.Client
+	jobStreamKey  string
+	jobGroup      string
+	jobConsumer   string
+	eventConsumer string
 }
 
 func NewRedis(client *redis.Client, runnerID string) Redis {
-	if runnerID == "" {
-		return Redis{client: client}
+	r := Redis{
+		client:        client,
+		eventConsumer: "server-" + rand.Text(),
 	}
-	return Redis{
-		client:       client,
-		jobStreamKey: runnerJobsKeyPrefix + url.PathEscape(runnerID),
-		jobGroup:     runnerJobsGroupPrefix + runnerID,
-		jobConsumer:  runnerID + "-" + rand.Text(),
+	if runnerID != "" {
+		r.jobStreamKey = runnerJobsKeyPrefix + url.PathEscape(runnerID)
+		r.jobGroup = runnerJobsGroupPrefix + runnerID
+		r.jobConsumer = runnerID + "-" + rand.Text()
 	}
+	return r
 }

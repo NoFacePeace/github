@@ -21,7 +21,7 @@ type Store interface {
 	AckCommand(ctx context.Context, command *Command) error
 	NackCommand(ctx context.Context, command *Command, reason string) error
 	// PublishEvent 可靠回传执行事件；具体事件标识、排序和幂等协议后续补充。
-	PublishEvent(ctx context.Context, event *protocol.RunnerEvent) error
+	PublishEvent(ctx context.Context, event *protocol.Event) error
 }
 
 type CommandType string

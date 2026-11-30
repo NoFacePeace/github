@@ -15,7 +15,7 @@ import (
 )
 
 // Run 是公共执行入口，commands 为可选的执行中输入，普通模式传 nil。
-func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, emit func(protocol.ExecutorEvent) error) (*Result, error) {
+func Run(ctx context.Context, spec *Spec, secrets *Secrets, commands <-chan SteerCommand, emit func(protocol.Event) error) (*Result, error) {
 	publisher := eventPublisher{
 		schemaVersion: spec.SchemaVersion,
 		executionID:   spec.ExecutionID,

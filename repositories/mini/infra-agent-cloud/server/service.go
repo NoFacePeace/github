@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -29,7 +30,7 @@ type Service interface {
 	InvokeTask(ctx context.Context, input InvokeTaskInput) (*Task, error)
 	// StopSession 持久化业务停止状态，再取消排队或发送停止命令；不保证远程执行已退出。
 	StopSession(ctx context.Context, sessionID string) error
-	// Wait 等待后台调度退出，或在 ctx 取消时返回错误。
+	// Wait 等待后台协程退出，或在 ctx 取消时返回错误。
 	Wait(ctx context.Context) error
 }
 
@@ -37,28 +38,35 @@ type service struct {
 	store         Store
 	config        Config
 	schedulerWake chan struct{}
-	schedulerDone chan struct{}
+	wg            sync.WaitGroup
+	done          chan struct{}
 }
 
-// NewService 使用传入的配置创建服务并启动调度循环，ctx 应使用服务生命周期的上下文。
+// NewService 创建服务并启动调度和事件消费协程，ctx 应使用服务生命周期的上下文。
 func NewService(ctx context.Context, store Store, config Config) *service {
 	s := &service{
 		store:         store,
 		config:        config,
 		schedulerWake: make(chan struct{}, 1),
-		schedulerDone: make(chan struct{}),
+		done:          make(chan struct{}),
 	}
-	go func() {
-		defer close(s.schedulerDone)
+	s.wg.Go(func() {
 		s.runScheduler(ctx)
+	})
+	s.wg.Go(func() {
+		s.consumeEvents(ctx)
+	})
+	go func() {
+		s.wg.Wait()
+		close(s.done)
 	}()
 	return s
 }
 
-// Wait 等待后台调度退出，ctx 仅控制本次等待。
+// Wait 等待后台协程退出，ctx 仅控制本次等待。
 func (s *service) Wait(ctx context.Context) error {
 	select {
-	case <-s.schedulerDone:
+	case <-s.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -70,6 +78,37 @@ func (s *service) wakeScheduler() {
 	case s.schedulerWake <- struct{}{}:
 	default:
 		// 已有待处理的唤醒通知，合并本次通知。
+	}
+}
+
+// consumeEvents 消费执行事件。
+func (s *service) consumeEvents(ctx context.Context) {
+	config := s.config.Event
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		entries, err := s.store.ConsumeEvents(ctx, config.BatchSize, config.PendingMinIdle)
+		if err != nil {
+			slog.Warn("Failed to read execution events", "error", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		for _, entry := range entries {
+			if entry.Err != nil {
+				slog.Warn("Failed to decode execution event", "entryID", entry.EntryID, "error", entry.Err)
+				continue
+			}
+			slog.Debug("Read execution event", "entryID", entry.EntryID, "sessionID", entry.Event.SessionID,
+				"type", entry.Event.Type, "seq", entry.Event.Seq)
+		}
 	}
 }
 

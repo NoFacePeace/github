@@ -7,8 +7,17 @@ import (
 	"infra-agent-cloud/protocol"
 )
 
+// EventEntry 保存从 Stream 读到的消息 ID、事件和单条消息的解码错误。
+type EventEntry struct {
+	EntryID string
+	Event   *protocol.Event
+	Err     error
+}
+
 // Store 定义任务创建流程所需的数据存取接口。
 type Store interface {
+	// ConsumeEvents 读取一批执行事件，返回 Stream 消息 ID 和单条解码结果。
+	ConsumeEvents(ctx context.Context, count int, pendingMinIdle time.Duration) ([]EventEntry, error)
 	GetAgent(ctx context.Context, agentID string) (*Agent, error)
 	GetVersion(ctx context.Context, versionID string) (*AgentVersion, error)
 	CreateTask(ctx context.Context, task *Task) error

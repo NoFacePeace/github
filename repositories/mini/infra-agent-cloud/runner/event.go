@@ -10,10 +10,15 @@ func (r *Runner) publishEvent(ctx context.Context, execution *activeExecution, k
 	if payload == nil {
 		payload = map[string]any{}
 	}
-	event := &protocol.RunnerEvent{
-		Seq:     execution.seq.Add(1),
-		Payload: payload,
-		Type:    kind,
+	event := &protocol.Event{
+		TaskID:    execution.job.TaskID,
+		SessionID: execution.job.SessionID,
+		JobID:     execution.job.MessageID,
+		RunnerID:  r.heartbeat.RunnerID,
+		LeaseID:   execution.job.LeaseID,
+		Seq:       execution.seq.Add(1),
+		Payload:   payload,
+		Type:      kind,
 	}
 	if cause != nil {
 		event.Error = cause.Error()

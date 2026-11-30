@@ -12,7 +12,7 @@ import (
 type eventPublisher struct {
 	schemaVersion string
 	executionID   string
-	writeEvent    func(protocol.ExecutorEvent) error
+	writeEvent    func(protocol.Event) error
 
 	mu       sync.Mutex
 	seq      int64
@@ -26,7 +26,7 @@ func (p *eventPublisher) publish(kind protocol.EventType, payload map[string]any
 		return p.writeErr
 	}
 	p.seq++
-	if err := p.writeEvent(protocol.ExecutorEvent{
+	if err := p.writeEvent(protocol.Event{
 		SchemaVersion: p.schemaVersion,
 		ExecutionID:   p.executionID,
 		Seq:           p.seq,

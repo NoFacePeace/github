@@ -24,8 +24,8 @@ for i in 1 2 3 4 5; do /bin/sleep 1; done
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	spec := &Spec{Engine: "codex", SessionID: "test", Paths: Paths{Workspace: dir, Config: dir, Session: dir}}
-	var events []protocol.ExecutorEvent
-	result, err := Run(ctx, spec, nil, nil, func(event protocol.ExecutorEvent) error {
+	var events []protocol.Event
+	result, err := Run(ctx, spec, nil, nil, func(event protocol.Event) error {
 		events = append(events, event)
 		if event.Type == protocol.EventTypeStdout && event.Payload["data"] == "{\"type\":\"thread.started\",\"thread_id\":\"test\"}\n" {
 			cancel()

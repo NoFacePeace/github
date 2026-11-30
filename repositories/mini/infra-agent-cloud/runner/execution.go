@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,14 +106,14 @@ func (r *Runner) consumeExecution(execution *activeExecution) error {
 	})
 
 	if err := r.runtime.Wait(ctx, handle); err != nil {
-		return r.publishEvent(ctx, execution, protocol.EventTypeFailed, nil, err)
+		return err
 	}
 
 	outputs.Wait()
 	if err := r.runtime.Destroy(ctx, handle); err != nil {
 		return fmt.Errorf("destroy execution: %w", err)
 	}
-	return r.publishEvent(ctx, execution, protocol.EventTypeCompleted, nil, nil)
+	return nil
 }
 
 func (r *Runner) readExecutionOutput(ctx context.Context, execution *activeExecution, stream io.Reader) error {
@@ -120,9 +121,17 @@ func (r *Runner) readExecutionOutput(ctx context.Context, execution *activeExecu
 	// 保持 Reader 对长事件行的支持，避免 Scanner 默认的 64 KiB 限制。
 	scanner.Buffer(nil, math.MaxInt)
 	for scanner.Scan() {
-		payload := map[string]any{"data": scanner.Text()}
-		if err := r.publishEvent(ctx, execution, protocol.EventTypeStdout, payload, nil); err != nil {
-			return fmt.Errorf("publish executor stdout: %w", err)
+		var event protocol.Event
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			decodeErr := fmt.Errorf("decode executor event: %w", err)
+			return errors.Join(decodeErr, r.publishEvent(ctx, execution, protocol.EventTypeFailed, nil, decodeErr))
+		}
+		var cause error
+		if event.Error != "" {
+			cause = errors.New(event.Error)
+		}
+		if err := r.publishEvent(ctx, execution, event.Type, event.Payload, cause); err != nil {
+			return fmt.Errorf("publish executor event: %w", err)
 		}
 	}
 	return scanner.Err()
