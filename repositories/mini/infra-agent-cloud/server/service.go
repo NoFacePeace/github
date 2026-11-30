@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
+
+	"infra-agent-cloud/protocol"
 )
 
 // Service 定义 Agent 管理、草稿编辑、版本发布和任务执行的业务接口。
@@ -101,15 +104,98 @@ func (s *service) consumeEvents(ctx context.Context) {
 				continue
 			}
 		}
-		for _, entry := range entries {
-			if entry.Err != nil {
-				slog.Warn("Failed to decode execution event", "entryID", entry.EntryID, "error", entry.Err)
-				continue
+		s.handleEvents(ctx, entries)
+	}
+}
+
+func (s *service) handleEvents(ctx context.Context, entries []EventEntry) {
+	type executionKey struct{ taskID, sessionID, jobID, runnerID, leaseID, executionID string }
+	type batch struct {
+		events   []*protocol.Event
+		entryIDs []string
+	}
+	byExecution := make(map[executionKey]*batch)
+	var batches []*batch
+	for _, entry := range entries {
+		event := entry.Event
+		if entry.Err != nil || event == nil {
+			slog.Warn("Failed to decode execution event", "entryID", entry.EntryID, "error", entry.Err)
+			continue
+		}
+		key := executionKey{event.TaskID, event.SessionID, event.JobID, event.RunnerID, event.LeaseID, event.ExecutionID}
+		b := byExecution[key]
+		if b == nil {
+			b = &batch{}
+			byExecution[key] = b
+			batches = append(batches, b)
+		}
+		b.events = append(b.events, event)
+		b.entryIDs = append(b.entryIDs, entry.EntryID)
+	}
+
+	var ackIDs []string
+	for _, b := range batches {
+		if err := s.store.AppendEvents(ctx, b.events); err != nil {
+			slog.Warn("Failed to append execution events", "sessionID", b.events[0].SessionID, "error", err)
+			continue
+		}
+		for i, event := range b.events {
+			if err := s.handleEvent(ctx, event); err != nil {
+				slog.Warn("Failed to handle execution event", "entryID", b.entryIDs[i], "sessionID", event.SessionID, "error", err)
+				break
 			}
-			slog.Debug("Read execution event", "entryID", entry.EntryID, "sessionID", entry.Event.SessionID,
-				"type", entry.Event.Type, "seq", entry.Event.Seq)
+			ackIDs = append(ackIDs, b.entryIDs[i])
 		}
 	}
+	if len(ackIDs) > 0 {
+		if err := s.store.AckEvents(ctx, ackIDs); err != nil {
+			slog.Warn("Failed to acknowledge execution events", "error", err)
+		}
+	}
+}
+
+// handleEvent 将执行终态同步到 Session，普通事件只写入事件缓存。
+func (s *service) handleEvent(ctx context.Context, event *protocol.Event) error {
+	var status SessionStatus
+	switch event.Type {
+	case protocol.EventTypeCompleted:
+		status = SessionStatusCompleted
+	case protocol.EventTypeFailed:
+		status = SessionStatusFailed
+	case protocol.EventTypeStopped:
+		status = SessionStatusStopped
+	default:
+		return nil
+	}
+
+	session, err := s.store.GetSession(ctx, event.SessionID)
+	if err != nil {
+		return err
+	}
+	if session == nil {
+		return fmt.Errorf("session %s not found", event.SessionID)
+	}
+	if session.TaskID != event.TaskID || session.RunnerID != event.RunnerID ||
+		(session.Dispatch != nil && session.Dispatch.MessageID != event.JobID) {
+		return fmt.Errorf("event does not match execution for session %s", session.ID)
+	}
+	if session.Status != SessionStatusRunning {
+		return nil
+	}
+
+	next := *session
+	next.Status = status
+	result, _ := event.Payload["result"].(map[string]any)
+	if id, _ := result["executorSessionId"].(string); id != "" {
+		next.ExecutorSessionID = id
+	}
+	if status == SessionStatusFailed {
+		next.Error = event.Error
+		if next.Error == "" {
+			next.Error, _ = result["error"].(string)
+		}
+	}
+	return s.store.UpdateSession(ctx, &next)
 }
 
 func (s *service) runScheduler(ctx context.Context) {

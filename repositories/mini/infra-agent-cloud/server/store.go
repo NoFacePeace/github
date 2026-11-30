@@ -18,6 +18,10 @@ type EventEntry struct {
 type Store interface {
 	// ConsumeEvents 读取一批执行事件，返回 Stream 消息 ID 和单条解码结果。
 	ConsumeEvents(ctx context.Context, count int, pendingMinIdle time.Duration) ([]EventEntry, error)
+	// AppendEvents 按序号追加同一 Session 的事件，重复投递可安全重试。
+	AppendEvents(ctx context.Context, events []*protocol.Event) error
+	// AckEvents 按 Stream 消息 ID 批量确认并删除已处理的事件。
+	AckEvents(ctx context.Context, entryIDs []string) error
 	GetAgent(ctx context.Context, agentID string) (*Agent, error)
 	GetVersion(ctx context.Context, versionID string) (*AgentVersion, error)
 	CreateTask(ctx context.Context, task *Task) error
@@ -26,6 +30,10 @@ type Store interface {
 	// 实现须按稳定的执行轮次顺序取最新一条，不能按随机 ID 判断先后。
 	GetLastSession(ctx context.Context, taskID string) (*Session, error)
 	GetSession(ctx context.Context, sessionID string) (*Session, error)
+	// UpdateSession 按 session.ID 更新已有会话。
+	// 写入终态时须原子地将 running 改为目标状态，仅更新状态、错误及引擎会话 ID。
+	// 若并发操作已提交终态，保留原值并返回 nil；会话不存在或提交失败则返回错误。
+	UpdateSession(ctx context.Context, session *Session) error
 	// StopSession 在数据库事务中锁定最新 Session，将 running 改为 stopped 并返回最新快照。
 	// 重复停止须幂等，不覆盖 completed、failed 等已有终态；不存在时返回 nil, nil。
 	// 不释放执行租约或容量；非 running 状态须拒绝后续执行续约。
