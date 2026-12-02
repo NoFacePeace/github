@@ -52,7 +52,11 @@ rootlesskit --net=slirp4netns readlink /proc/self/ns/net
 
 两条命令都输出形如 `net:[4026531840]` 的标识。成功创建独立网络命名空间后，第二条命令输出的编号与第一条不同。
 
-## 4. 参考
+## 4. 运行状态目录
+
+`--state-dir` 指定当前实例存放运行状态的位置。参见[状态目录](StateDir.md)，了解如何查找子进程 PID 和连接管理套接字。
+
+## 5. 参考
 
 - [RootlessKit 官方仓库](https://github.com/rootless-containers/rootlesskit)
 - [RootlessKit 网络驱动文档](https://github.com/rootless-containers/rootlesskit/blob/master/docs/network.md)
