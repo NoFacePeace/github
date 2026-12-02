@@ -1,6 +1,6 @@
-# Runtime
+# Runner
 
-Runtime 是平台的执行环境组件，承接执行请求，为执行器提供受控环境并管理进程生命周期。
+Runner 是平台的执行节点，接收 Server 派发的作业，并调用 Runtime 准备受控环境、启动 Executor。
 
 ## 1. 核心职责
 

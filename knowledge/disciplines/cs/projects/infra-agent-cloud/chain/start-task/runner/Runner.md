@@ -1,6 +1,6 @@
-# Runtime
+# Runner
 
-Server 派发作业后，Runtime 中的 Runner 接收 Job，校验执行条件，准备环境并启动执行器。
+Server 派发作业后，Runner 接收 Job、校验执行条件，再调用 Runtime 准备环境并启动执行器。
 
 ## 1. 阶段流程
 
@@ -20,6 +20,6 @@ Server 派发作业后，Runtime 中的 Runner 接收 Job，校验执行条件�
 
 ## 2. 职责边界
 
-Runtime 承载执行环境与进程生命周期；Server 负责任务业务记录和调度，Executor 负责适配具体 Agent 引擎。
+Runner 负责接收作业、协调执行和回传事件，Runtime 管理隔离环境和进程。Server 负责任务业务记录和调度，Executor 负责适配具体 Agent 引擎。
 
 Job 已投递不等于 Runner 已接受，接受任务也不等于 Agent 已启动，各阶段需通过对应事件与状态区分。

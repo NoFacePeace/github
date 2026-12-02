@@ -19,4 +19,4 @@ Executor 在 `finally` 中执行收尾，成功、失败或停止均会进入该
 
 ## 4. 后续流程
 
-Executor 结束后，外层 Runtime 进入[执行收尾](../runtime/finalize-execution/FinalizeExecution.md)，停止日志定时备份、清理执行环境、启动后台备份并发布终态。
+Executor 结束后，外层 Runtime 进入[执行收尾](../runner/finalize-execution/FinalizeExecution.md)，停止日志定时备份、清理执行环境、启动后台备份并发布终态。
