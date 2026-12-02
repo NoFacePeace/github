@@ -39,3 +39,7 @@ OpenAI 将 ChatGPT Work 定位为把实际工作委托给 ChatGPT 的方式，�
 ## 6. 组件
 
 [组件](components/Components.md) 说明平台各组件的职责与协作关系。
+
+## 7. 架构
+
+[架构](Architecture.md) 展示独立 Runner 的执行路径，以及客户端、服务端和存储之间的关系。
