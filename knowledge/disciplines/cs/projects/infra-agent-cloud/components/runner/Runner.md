@@ -1,6 +1,6 @@
 # Runner
 
-Runner 是平台的执行节点，接收 Server 派发的作业，并调用 Runtime 准备受控环境、启动 Executor。
+Runner 是平台的执行节点，接收 Server 派发的作业，并调用 [Runtime](Runtime.md) 准备受控环境、启动 Executor。
 
 ## 1. 核心职责
 
