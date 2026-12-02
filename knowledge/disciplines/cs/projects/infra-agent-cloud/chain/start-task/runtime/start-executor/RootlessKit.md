@@ -2,7 +2,7 @@
 
 ## 1. 工具分工
 
-RootlessKit 帮助普通用户建立基于 Linux namespace 的隔离环境，常用于 rootless 容器。用户命名空间内部的 root 身份受宿主 UID/GID 映射约束，不等于宿主 root。
+任务启动时，由 [RootlessKit](../../../../../../../../tools/rootlesskit/RootlessKit.md) 为后续的网络脚本和 bwrap 准备外层命名空间。
 
 以下以 RootlessKit、slirp4netns、防火墙和 bwrap 组合启动任务为例：
 
