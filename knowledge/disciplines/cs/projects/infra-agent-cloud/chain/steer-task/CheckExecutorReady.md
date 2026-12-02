@@ -2,7 +2,7 @@
 
 ## 1. 处理内容
 
-远程分支读取[执行租约](../../storage/redis/ExecutionLease.md)，确认归属当前 Task；再读取本轮 executor_ready 控制回执，并校验它与当前租约一致。
+远程分支读取执行租约，确认归属当前 Task；再读取本轮 executor_ready 控制回执，并校验它与当前租约一致。
 
 就绪回执按通用格式存于：
 

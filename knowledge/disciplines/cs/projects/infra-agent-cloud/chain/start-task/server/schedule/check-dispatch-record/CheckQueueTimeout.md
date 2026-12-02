@@ -1,6 +1,6 @@
 # 检查排队超时
 
-确认记录仍处于 `queued` 后，比较当前时间与调度记录中的 [deadline](../../../../../storage/redis/dispatch-record/Deadline.md)。
+确认记录仍处于 `queued` 后，比较当前时间与调度记录中的 `deadline`。
 
 ## 1. 已超时
 

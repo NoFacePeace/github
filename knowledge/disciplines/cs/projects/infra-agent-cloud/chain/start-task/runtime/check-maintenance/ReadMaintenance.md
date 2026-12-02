@@ -1,6 +1,6 @@
 # 查询维护标记
 
-进程没有处于排空状态时，通过 Redis `GET` 查询当前 Runner 的[维护标记](../../../../storage/redis/RunnerMaintenance.md)，存在时将 JSON 解析为维护信息。
+进程没有处于排空状态时，通过 Redis `GET` 查询当前 Runner 的维护标记，存在时将 JSON 解析为维护信息。
 
 ## 1. 查询含义
 

@@ -2,7 +2,7 @@
 
 ## 1. 处理内容
 
-取消成功后，释放适用的未发布预留资源，通知调度结果并唤醒队列处理。涉及的共享资源见[执行租约](../../storage/redis/ExecutionLease.md)和 [Runner 容量集合](../../storage/redis/RunnerCapacity.md)。
+取消成功后，释放适用的未发布预留资源，通知调度结果并唤醒队列处理。涉及的共享资源见执行租约和 Runner 容量集合。
 
 业务层收到 cancelled 调度结果后，在事务中更新 Session 的扩展信息、状态、退出码和耗时，将仍在 running 的轮次标为 stopped；再按其他运行轮次情况更新 Task。
 

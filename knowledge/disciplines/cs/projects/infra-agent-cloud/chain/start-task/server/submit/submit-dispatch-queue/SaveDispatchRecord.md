@@ -1,6 +1,6 @@
 # 保存调度记录
 
-将任务与本轮执行的信息组织为调度记录，保存到 Redis 的[调度记录](../../../../../storage/redis/dispatch-record/DispatchRecord.md)。
+将任务与本轮执行的信息组织为调度记录，保存到 Redis 的调度记录。
 
 ## 1. 组织内容
 

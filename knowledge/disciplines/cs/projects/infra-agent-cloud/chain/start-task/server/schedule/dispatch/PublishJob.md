@@ -1,6 +1,6 @@
 # 投递 Job
 
-向目标 Runner 的 [Job Stream](../../../../../storage/redis/JobStream.md) 追加作业消息，并通过[派发去重标记](../../../../../storage/redis/PublishedJob.md)防止重试重复写入。
+向目标 Runner 的 Job Stream 追加作业消息，并通过派发去重标记防止重试重复写入。
 
 ## 1. 原子投递
 

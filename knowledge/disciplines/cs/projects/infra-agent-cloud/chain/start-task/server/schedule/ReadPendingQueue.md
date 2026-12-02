@@ -1,6 +1,6 @@
 # 读取等待队列
 
-调度器开始处理队列时，先读取 Redis 中的[待调度集合](../../../../storage/redis/DispatchPending.md)，取得等待处理的 Session UUID。
+调度器开始处理队列时，先读取 Redis 中的待调度集合，取得等待处理的 Session UUID。
 
 ## 1. 读取方式
 

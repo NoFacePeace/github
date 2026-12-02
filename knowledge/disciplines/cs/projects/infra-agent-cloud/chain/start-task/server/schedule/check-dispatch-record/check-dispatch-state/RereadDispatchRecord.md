@@ -1,6 +1,6 @@
 # 再次读取调度记录
 
-业务状态同步返回后，调度器根据 Session UUID 再次通过 Redis `GET` 读取[调度记录](../../../../../../storage/redis/dispatch-record/DispatchRecord.md)。
+业务状态同步返回后，调度器根据 Session UUID 再次通过 Redis `GET` 读取调度记录。
 
 ## 1. 再次确认
 

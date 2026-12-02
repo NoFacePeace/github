@@ -1,6 +1,6 @@
 # 读取调度记录
 
-根据当前 Session UUID，通过 Redis `GET` 读取[调度记录](../../../../../storage/redis/dispatch-record/DispatchRecord.md)，再将 JSON 解析为调度数据。
+根据当前 Session UUID，通过 Redis `GET` 读取调度记录，再将 JSON 解析为调度数据。
 
 ## 1. 读取内容
 

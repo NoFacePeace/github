@@ -1,6 +1,6 @@
 # 保存派发信息
 
-将已准备的 Job 与状态更新写入 Redis 的[调度记录](../../../../../storage/redis/dispatch-record/DispatchRecord.md)。
+将已准备的 Job 与状态更新写入 Redis 的调度记录。
 
 ## 1. 保存内容
 

@@ -12,7 +12,7 @@ Runtime 逐行读取 Executor 的标准输出，将 JSON 解析为协议事件�
 
 ## 2. Redis 写入
 
-Runtime 的事件发布通道通过 `XADD` 写入[执行事件 Stream](../../../../storage/redis/RunnerEventStream.md)，并维护[事件积压字节计数](../../../../storage/redis/RunnerEventBytes.md)。
+Runtime 的事件发布通道通过 `XADD` 写入执行事件 Stream，并维护事件积压字节计数。
 
 通用 key 为：
 

@@ -1,6 +1,6 @@
 # 解密执行输入
 
-从已读取的[调度记录](../../../../../storage/redis/dispatch-record/DispatchRecord.md)取得 `encryptedInput`，调用密钥管理服务进行信封解密，并将 JSON 解析为提交输入。
+从已读取的调度记录取得 `encryptedInput`，调用密钥管理服务进行信封解密，并将 JSON 解析为提交输入。
 
 ## 1. 恢复内容
 

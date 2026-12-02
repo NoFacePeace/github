@@ -1,6 +1,6 @@
 # 确保消费组存在
 
-消费循环开始前，为资源池公共流和当前 Runner 的目标流确保消费组存在。目标流的结构见 [Job Stream](../../../../storage/redis/JobStream.md)，公共流采用相同前缀但不带末尾的 Runner ID。
+消费循环开始前，为资源池公共流和当前 Runner 的目标流确保消费组存在。目标流的结构见 Job Stream，公共流采用相同前缀但不带末尾的 Runner ID。
 
 ## 1. 初始化
 

@@ -1,6 +1,6 @@
 # 消费执行事件
 
-Server 启动控制面时，为自身范围的[执行事件 Stream](../../../storage/redis/RunnerEventStream.md)注册消费组处理逻辑。
+Server 启动控制面时，为自身范围的执行事件 Stream注册消费组处理逻辑。
 
 ## 1. 读取
 

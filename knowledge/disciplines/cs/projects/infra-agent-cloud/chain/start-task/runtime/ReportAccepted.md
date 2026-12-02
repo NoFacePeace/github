@@ -10,7 +10,7 @@ Job 校验与维护检查通过后，Runner 发布 `accepted` 事件，通知 Se
 
 ## 2. 写入 Redis
 
-向[执行事件 Stream](../../../storage/redis/RunnerEventStream.md)追加事件，同时更新[事件字节计数](../../../storage/redis/RunnerEventBytes.md)。两个 key 在同一 Lua 脚本中处理。
+向执行事件 Stream追加事件，同时更新事件字节计数。两个 key 在同一 Lua 脚本中处理。
 
 写入前检查事件大小、队列字节数和条目数。超过积压限制时异步等待，超过等待时限则报错，不无限等待。当前发送流程会暂停，但不阻塞整个进程的事件循环。
 

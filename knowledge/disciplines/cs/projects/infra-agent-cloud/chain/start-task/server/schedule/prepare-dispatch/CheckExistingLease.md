@@ -1,6 +1,6 @@
 # 检查遗留租约
 
-解密输入后，按 Session 标识查询 Redis 中的[执行租约](../../../../../storage/redis/ExecutionLease.md)。
+解密输入后，按 Session 标识查询 Redis 中的执行租约。
 
 ## 1. 遗留预留处理
 

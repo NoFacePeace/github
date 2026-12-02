@@ -1,6 +1,6 @@
 # 唤醒调度器
 
-入队后，通过 Redis Pub/Sub 向[调度通知频道](../../../../../storage/redis/DispatchNotification.md)发布通知，提示订阅方尝试处理等待队列。
+入队后，通过 Redis Pub/Sub 向调度通知频道发布通知，提示订阅方尝试处理等待队列。
 
 ## 1. 操作
 

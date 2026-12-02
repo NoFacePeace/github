@@ -1,6 +1,6 @@
 # 保存派发结果
 
-投递步骤成功后，将 Redis [调度记录](../../../../../storage/redis/dispatch-record/DispatchRecord.md) 的状态改为 `dispatched`，并校验调度 claim 令牌后保存。
+投递步骤成功后，将 Redis 调度记录 的状态改为 `dispatched`，并校验调度 claim 令牌后保存。
 
 ## 1. 失败分支
 

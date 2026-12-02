@@ -4,7 +4,7 @@
 
 ## 1. 读取来源
 
-按 Task UUID 和 Session UUID 从 Redis 的[执行事件回放](../../../storage/redis/ExecutionEventReplay.md)读取尚未交付的事件，而不是再次竞争原始事件 Stream 的消费权。
+按 Task UUID 和 Session UUID 从 Redis 的执行事件回放读取尚未交付的事件，而不是再次竞争原始事件 Stream 的消费权。
 
 正常等待时每 500 毫秒轮询一次；有积压时可立即继续读取。已交付序号保存在监听流程中，用于继续读取与确认。
 

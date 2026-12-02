@@ -4,11 +4,11 @@ Server 将通过执行归属校验的事件写入按任务与执行轮次组织�
 
 ## 1. 普通事件
 
-`accepted`、进度与输出等非终态事件主要更新 Redis 的[执行事件状态](../../../storage/redis/execution-event-state/ExecutionEventState.md)及适用的日志、回放数据。
+`accepted`、进度与输出等非终态事件主要更新 Redis 的执行事件状态及适用的日志、回放数据。
 
 是否保留供回调消费的输出受回调标记控制。收到 `accepted` 不等于直接将 MySQL 中的 Session 更新为某个接受状态，Session 的主状态仍可能为 `running`。
 
-适用的事件保存在[执行事件回放](../../../storage/redis/ExecutionEventReplay.md)，供持有回调的 Server 读取；原始 Stream 消费确认清理后，回调仍可读取尚未确认的回放成员。
+适用的事件保存在执行事件回放，供持有回调的 Server 读取；原始 Stream 消费确认清理后，回调仍可读取尚未确认的回放成员。
 
 ## 2. 从输出事件保存日志
 
@@ -18,7 +18,7 @@ Server 消费 Stream、校验归属后，在保存事件的过程中提取日志
 
 1. 仅当事件类型为 `stdout` 或 `stderr`，且 `payload.data` 是字符串时，进入普通输出日志提取分支。
 2. `payload.logData` 是字符串时使用它，否则使用 `payload.data`。
-3. 将非空内容按事件顺序追加到 Redis 的[执行日志](../../../storage/redis/ExecutionLog.md)。事件序号去重可避免重试时重复追加。
+3. 将非空内容按事件顺序追加到 Redis 的执行日志。事件序号去重可避免重试时重复追加。
 
 `logData` 表示 Executor 过滤后的日志内容。它为空字符串时，不追加本行；不能因为它为空就回退到原始 `data`。例如，部分流式增量片段只用于实时处理，不进入保存的日志。
 

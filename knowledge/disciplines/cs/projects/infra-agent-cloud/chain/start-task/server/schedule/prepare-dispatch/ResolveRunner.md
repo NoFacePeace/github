@@ -2,7 +2,7 @@
 
 根据 Task、Session、执行引擎及运行方式，确定目标 Runner 与执行租约。协调状态通过共享存储管理，以处理多个 Server 的并发争用。
 
-预留通过 Redis 的[执行租约](../../../../../storage/redis/ExecutionLease.md)和 [Runner 容量集合](../../../../../storage/redis/RunnerCapacity.md)共同记录：前者关联本轮执行与节点，后者统计节点已占用的名额。
+预留通过 Redis 的执行租约和 Runner 容量集合共同记录：前者关联本轮执行与节点，后者统计节点已占用的名额。
 
 ## 1. 已有执行归属
 

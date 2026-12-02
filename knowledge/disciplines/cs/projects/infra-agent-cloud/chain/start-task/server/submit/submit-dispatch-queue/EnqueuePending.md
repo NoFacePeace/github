@@ -1,6 +1,6 @@
 # 加入等待队列
 
-将本轮 Session 加入 Redis 的[待调度集合](../../../../../storage/redis/DispatchPending.md)，供调度器查找等待执行的请求。
+将本轮 Session 加入 Redis 的待调度集合，供调度器查找等待执行的请求。
 
 ## 1. 队列元素
 
