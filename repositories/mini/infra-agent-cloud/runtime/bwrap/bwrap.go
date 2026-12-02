@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"infra-agent-cloud/executor"
 	"infra-agent-cloud/runtime"
@@ -18,15 +17,7 @@ import (
 
 // BwrapRuntime 在 Bubblewrap 沙箱中运行 Executor。
 type BwrapRuntime struct {
-	DataRoot           string
-	BwrapExecutable    string
-	ExecutorExecutable string
-	// RootlessKitExecutable 为空时沿用宿主机网络。
-	RootlessKitExecutable string
-	CgroupRoot            string
-	Limits                BwrapResourceLimits
-	// StopGracePeriod 为零时使用 5 秒停止宽限期。
-	StopGracePeriod time.Duration
+	Config Config
 
 	executions sync.Map // 从执行句柄映射到本轮的沙箱状态。
 }
@@ -181,11 +172,11 @@ func (a bwrapArtifacts) remove() error {
 // 系统路径只读挂载按宿主机上存在的路径展开为 --ro-bind 参数。
 // 凭证 JSON 通过 stdin 传给 Executor。
 func (r *BwrapRuntime) buildBwrapCommand(ctx context.Context, paths bwrapExecutionPaths, seccompFile, cgroup, networkDir, childPIDFile string) (*exec.Cmd, error) {
-	bwrap, err := exec.LookPath(r.BwrapExecutable)
+	bwrap, err := exec.LookPath(r.Config.BwrapExecutable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve bwrap executable: %w", err)
 	}
-	executorPath, err := exec.LookPath(r.ExecutorExecutable)
+	executorPath, err := exec.LookPath(r.Config.ExecutorExecutable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve executor executable: %w", err)
 	}
@@ -221,24 +212,16 @@ func (r *BwrapRuntime) buildBwrapCommand(ctx context.Context, paths bwrapExecuti
 	)
 	// 在网络包装内打开信息和 seccomp 文件，避免依赖外层保留额外的文件描述符。
 	launchArgs := []string{"-c", `set -eu; umask 077; exec 3>"$1" 4<"$2"; shift 2; exec "$@"`, "bwrap-setup", childPIDFile, seccompFile, bwrap}
-	command := "/bin/sh"
 	launchArgs = append(launchArgs, args...)
-	if networkDir != "" {
-		rootlessKit, err := exec.LookPath(r.RootlessKitExecutable)
-		if err != nil {
-			return nil, fmt.Errorf("resolve rootlesskit executable: %w", err)
-		}
-		networkArgs := []string{
-			"--net=slirp4netns", "--disable-host-loopback", "--copy-up=/etc", "--port-driver=none",
-			"--state-dir=" + filepath.Join(networkDir, "rootlesskit"), command,
-		}
-		command, launchArgs = rootlessKit, append(networkArgs, launchArgs...)
+	command, launchArgs, err := r.wrapWithRootlessKit(networkDir, "/bin/sh", launchArgs)
+	if err != nil {
+		return nil, err
 	}
 	return inExecutionCgroup(ctx, cgroup, command, launchArgs), nil
 }
 
 func (r *BwrapRuntime) prepareExecutionPaths(spec *executor.Spec) (bwrapExecutionPaths, error) {
-	if r.DataRoot == "" {
+	if r.Config.DataRoot == "" {
 		return bwrapExecutionPaths{}, errors.New("bwrap data root is required")
 	}
 	for _, id := range []string{spec.TaskID, spec.ExecutionID} {
@@ -246,7 +229,7 @@ func (r *BwrapRuntime) prepareExecutionPaths(spec *executor.Spec) (bwrapExecutio
 			return bwrapExecutionPaths{}, errors.New("invalid bwrap task or execution ID")
 		}
 	}
-	dataRoot, err := filepath.Abs(r.DataRoot)
+	dataRoot, err := filepath.Abs(r.Config.DataRoot)
 	if err != nil {
 		return bwrapExecutionPaths{}, fmt.Errorf("resolve bwrap data root: %w", err)
 	}

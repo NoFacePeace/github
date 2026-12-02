@@ -96,7 +96,7 @@ func (r *BwrapRuntime) writeSeccompFile() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := filepath.Abs(filepath.Join(r.DataRoot, "processes"))
+	dir, err := filepath.Abs(filepath.Join(r.Config.DataRoot, "processes"))
 	if err != nil {
 		return "", fmt.Errorf("resolve seccomp directory: %w", err)
 	}

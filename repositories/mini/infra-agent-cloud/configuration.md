@@ -25,3 +25,19 @@
 执行租约续约由 Runner 发起，续约间隔属于 Runner 配置，此处列出其与租约有效期的关系；与 Scheduler 中的调度锁续约间隔相互独立。
 
 引擎、模型和系统提示词属于 Agent 版本配置；Runner 并发上限属于节点配置，不纳入 Server 全局执行配置。
+
+## 2. Bubblewrap Runtime
+
+以下配置通过 `BwrapRuntime.Config` 传入，字段定义见 [config.go](runtime/bwrap/config.go)。
+
+| 分类 | 配置项 | 值 | 说明 |
+| --- | --- | --- | --- |
+| 路径 | `DataRoot` | 必填 | 宿主机上的数据根目录，用于存放任务文件、进程启动文件和网络状态 |
+| 程序 | `BwrapExecutable` | 必填 | Bubblewrap 的可执行文件路径，或能通过 `PATH` 找到的命令名 |
+| 程序 | `ExecutorExecutable` | 必填 | Executor 的可执行文件路径，或能通过 `PATH` 找到的命令名。Runtime 将该文件只读挂载到沙箱内 |
+| 网络 | `NetworkIsolation` | 默认 `false` | 为 `true` 时从 `PATH` 查找 `rootlesskit` 并启用网络隔离，`false` 时沿用宿主机网络 |
+| cgroup | `Cgroup.Root` | 必填，绝对路径 | cgroup v2 的父目录，Runtime 在其中为每次执行创建独立的 cgroup |
+| cgroup | `Cgroup.Limits.MemoryBytes` | 必填，大于 0 | 每次执行的内存上限，单位为字节，写入 `memory.max` |
+| cgroup | `Cgroup.Limits.CPUQuotaMicros` | 必填，至少 1,000 | 每 100,000 微秒允许使用的 CPU 时间，单位为微秒。100,000 相当于 1 核，写入 `cpu.max` |
+| cgroup | `Cgroup.Limits.PIDs` | 必填，大于 0 | 每次执行的进程和线程总数上限，写入 `pids.max` |
+| 生命周期 | `StopGracePeriod` | 零或负数时使用 5 秒 | 成功发送停止信号后等待进程自行退出的时间，超时后通过 cgroup 终止剩余进程 |

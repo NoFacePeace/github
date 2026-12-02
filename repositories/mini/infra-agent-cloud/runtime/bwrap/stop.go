@@ -80,7 +80,7 @@ func (r *BwrapRuntime) stop(ctx context.Context, handle *runtime.Execution) (err
 
 	interruptErr := interruptBwrapProcess(handle, execution.artifacts.cgroup)
 	if interruptErr == nil {
-		grace := r.StopGracePeriod
+		grace := r.Config.StopGracePeriod
 		if grace <= 0 {
 			grace = 5 * time.Second
 		}
