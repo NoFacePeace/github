@@ -8,3 +8,4 @@ color: "#5B6CDA"
 
 - [Go](go/Go.md)
 - [Java](java/Java.md)
+- [Shell](shell/Shell.md)

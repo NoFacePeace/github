@@ -10,7 +10,7 @@ Stream 命令用于追加消息、按 ID 读取、管理消费者组、确认消
 
 | 命令 | 作用 |
 | --- | --- |
-| `XADD` | 追加消息，返回消息 ID。 |
+| [XADD](xadd/XAdd.md) | 追加消息，返回消息 ID。 |
 | `XLEN` | 查询 Stream 中的消息条数。 |
 | `XRANGE`、`XREVRANGE` | 按 ID 范围正向或反向查询消息。 |
 | `XREAD` | 从指定 ID 之后读取消息，支持阻塞等待。 |
