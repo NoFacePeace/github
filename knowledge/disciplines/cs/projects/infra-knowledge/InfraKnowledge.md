@@ -34,10 +34,18 @@ Infra 知识库（Infra Knowledge Base）是面向基础设施领域的知识平
 
 生成流程以源码证据组织解释；运行时故障原因仍需结合实际日志、指标、Trace 与部署状态验证。
 
-## 4. 技术设计
+## 4. 检索
+
+[检索](retrieval/Retrieval.md)说明如何按问题选择文档、代码图谱或源码查询，以及如何确认结果对应的版本。
+
+## 5. 接口
+
+[接口](interfaces/Interfaces.md)记录知识库的访问入口与调用约定。
+
+## 6. 技术设计
 
 技术方案与模块协作见 [技术设计](design/Design.md)。
 
-## 5. 评测
+## 7. 评测
 
 [评测](evaluation/Evaluation.md) 说明 Agent 与检索评测的目标、实验分组、执行流程及结果解释。
