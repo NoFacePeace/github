@@ -26,6 +26,8 @@ Infra 知识库（Infra Knowledge Base）是面向基础设施领域的知识平
 
 [文档生成 Skills](build/documents/skills/Skills.md)记录参考文档和版本变更的生成指令及模板。
 
+[文档索引](build/documents/index/Index.md)说明如何为文档构建、保存和加载全文与向量索引。
+
 ```text
 固定版本源码
   → 准备安全快照与文件清单
