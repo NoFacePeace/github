@@ -22,7 +22,9 @@ Infra 知识库（Infra Knowledge Base）是面向基础设施领域的知识平
 
 ## 3. 源码到文档的处理思路
 
-文档功能先梳理整体构建流程，再展开各环节。
+[构建源码](build/Source.md)说明如何从固定 Git 版本准备文档和图谱构建所需的源码。
+
+[文档生成 Skills](build/documents/skills/Skills.md)记录参考文档和版本变更的生成指令及模板。
 
 ```text
 固定版本源码

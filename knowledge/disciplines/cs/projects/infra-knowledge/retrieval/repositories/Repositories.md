@@ -7,7 +7,7 @@
 | 已知信息 | 查询方式 |
 | --- | --- |
 | 仓库名称、描述或 CMDB 路径 | 用 [`list_repos`](ListRepos.md) 搜索或分页浏览已登记仓库。 |
-| 完整指标名或显式别名 | 用 `find_repos_by_metric` 精确匹配。查询场景与限制见[按指标找仓库](../../features/MetricRepositories.md)。 |
+| 完整指标名或显式别名 | 用 [`find_repos_by_metric`](FindReposByMetric.md) 精确查找候选仓库。 |
 
 ## 2. 使用查询结果
 
