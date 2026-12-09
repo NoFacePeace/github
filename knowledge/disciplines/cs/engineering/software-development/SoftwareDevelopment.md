@@ -8,6 +8,7 @@
 | --- | --- |
 | [研发流程](DevelopmentProcess.md) | 一次交付如何推进，各阶段如何衔接？ |
 | [需求与验收](RequirementsAndAcceptance.md) | 要为谁解决什么问题，如何判断交付满足需求？ |
+| [方案设计](SolutionDesign.md) | 如何比较备选方案、评估风险并验证效果？ |
 | [工作项管理](WorkManagement.md) | 如何拆分、分派和跟踪工作？ |
 | [系统架构](SystemArchitecture.md) | 系统由哪些单元组成，它们如何协作？ |
 | [技术设计](design/TechnicalDesign.md) | 如何实现一次变更，哪些决定需要长期维护？ |
