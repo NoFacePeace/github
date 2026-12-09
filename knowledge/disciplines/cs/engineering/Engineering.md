@@ -29,3 +29,7 @@
 ## 7. 开发流程
 
 - [软件开发流程](development-process/DevelopmentProcess.md)概述从立项、需求评审到上线和运行迭代的各个阶段。
+
+## 8. 软件研发
+
+- [软件研发](software-development/SoftwareDevelopment.md)组织需求与验收、工作项管理、系统架构、技术设计、实现计划和工程产物，并用订单退款说明一次完整交付。
