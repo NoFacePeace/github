@@ -20,6 +20,8 @@ HLD（High-Level Design）和 LLD（Low-Level Design）表示设计深度，适�
 
 ## 2. 可复用文档骨架
 
+各阶段的可复制文档见[开发流程模板总览](deliverable/Templates.md)。
+
 ### 2.1 架构与结构单元设计
 
 | 文档 | 建议章节 |
