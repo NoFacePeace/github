@@ -20,7 +20,7 @@ HLD（High-Level Design）和 LLD（Low-Level Design）表示设计深度，适�
 
 ## 2. 可复用文档骨架
 
-各阶段的可复制文档见[开发流程模板总览](deliverable/Templates.md)。
+各阶段的可复制文档见[产物](deliverable/Deliverable.md)。
 
 ### 2.1 架构与结构单元设计
 
@@ -44,7 +44,7 @@ HLD（High-Level Design）和 LLD（Low-Level Design）表示设计深度，适�
 
 ### 2.3 实现计划与任务
 
-实现计划包含目标、关联设计、按编号拆分的事项、依赖、执行顺序、阶段性交付与验收，以及风险和阻塞。单条任务记录工作目标、范围、关联设计、依赖、[交付物](deliverable/Deliverable.md)与验收标准。负责人、状态、迭代和优先级放在工单字段中维护。
+实现计划包含目标、关联设计、按编号拆分的事项、依赖、执行顺序、阶段性交付与验收，以及风险和阻塞。单条任务记录工作目标、范围、关联设计、依赖、[交付物](deliverable/DeliverableDefinition.md)与验收标准。负责人、状态、迭代和优先级放在工单字段中维护。
 
 ## 3. 项目文档目录
 

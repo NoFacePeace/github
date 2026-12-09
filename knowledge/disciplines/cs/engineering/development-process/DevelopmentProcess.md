@@ -2,7 +2,7 @@
 
 软件开发流程涵盖从确定目标与范围，到交付、运行和持续迭代的各项活动。不同阶段可以交叉进行。技术验证、测试或上线反馈发现新情况时，可以回到需求或设计阶段调整方案。
 
-各阶段的可复制文档见[开发流程模板总览](../software-development/deliverable/Templates.md)。
+各阶段的可复制文档见[产物](../software-development/deliverable/Deliverable.md)。
 
 ## 1. 立项与范围
 
