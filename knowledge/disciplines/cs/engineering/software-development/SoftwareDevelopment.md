@@ -10,8 +10,9 @@
 | [需求与验收](RequirementsAndAcceptance.md) | 要为谁解决什么问题，如何判断交付满足需求？ |
 | [工作项管理](WorkManagement.md) | 如何拆分、分派和跟踪工作？ |
 | [系统架构](SystemArchitecture.md) | 系统由哪些单元组成，它们如何协作？ |
-| [技术设计](TechnicalDesign.md) | 如何实现一次变更，哪些决定需要长期维护？ |
-| [实现计划](ImplementationPlan.md) | 如何安排任务依赖、执行顺序和阶段验收？ |
+| [技术设计](design/TechnicalDesign.md) | 如何实现一次变更，哪些决定需要长期维护？ |
+| [计划](plan/Plan.md) | 如何安排项目、实现、验证、发布和迁移？ |
+| [事项](item/Item.md) | 如何记录和跟进待确认问题、待决事项和待办事项？ |
 | [工程产物](EngineeringArtifacts.md) | 哪些文档、代码和记录需要保留，如何组织？ |
 
 ## 2. 实践
