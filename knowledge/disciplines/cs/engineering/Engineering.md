@@ -26,10 +26,6 @@
 
 - [实现计划](ImplementationPlan.md)：根据目标与核心流程划分模块，分阶段实现各模块必要的部分，沿流程按需补充细节，并通过验收标准跟踪完成情况。
 
-## 7. 开发流程
+## 7. 软件研发
 
-- [软件开发流程](development-process/DevelopmentProcess.md)概述从立项、需求评审到上线和运行迭代的各个阶段。
-
-## 8. 软件研发
-
-- [软件研发](software-development/SoftwareDevelopment.md)组织需求与验收、工作项管理、系统架构、技术设计、实现计划和工程产物，并用订单退款说明一次完整交付。
+- [软件研发](software-development/SoftwareDevelopment.md)组织从项目立项到运营维护和项目复盘的研发流程，以及需求与验收、工作项管理、系统架构、技术设计、实现计划和工程产物，并用订单退款说明一次完整交付。
