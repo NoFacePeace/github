@@ -19,6 +19,6 @@ color: "#5B6CDA"
 - [数据结构](data-structures/DataStructures.md)
 - [算法](algorithms/Algorithms.md)
 - [ACM](acm/ACM.md)：算法竞赛与解题笔记。
-- [软件工程](engineering/Engineering.md)
+- [软件工程](software-engineering/SoftwareEngineering.md)
 - [生态](ecosystem/Ecosystem.md)：计算机科学相关的平台、产品与协作工具。
 - [项目](projects/Projects.md)：项目定位、设计与实现笔记。
