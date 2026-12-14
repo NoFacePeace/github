@@ -4,7 +4,7 @@
 
 掌握 Redis 常用数据类型、命令和典型使用场景，能解释命令执行、键过期、内存淘汰和持久化的基本机制。能说明复制、Sentinel 和 Cluster 各自解决的问题。
 
-学习产物包括一份可复现的实验记录，以及支持六种数据类型的代表命令和键过期的 Go 版 Mini Redis 与集成测试。相关笔记见 [Redis 知识库](../knowledge/disciplines/cs/infra/storage/redis/Redis.md)。
+学习产物包括一份可复现的实验记录，以及支持六种数据类型的代表命令和键过期的 Go 版 Mini Redis 与集成测试。相关笔记见 [Redis 知识库](../../knowledge/disciplines/cs/infra/storage/redis/Redis.md)。
 
 ## 2. 策略
 

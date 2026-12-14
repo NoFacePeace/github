@@ -2,5 +2,5 @@
 
 | 事项 | 类型 | 状态 | 来源 | 产物 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 学习 Redis | 学习 | 待办 | 新增事项，用 go 实现 redis 的 mini | [Redis 学习计划](plans/redis.md) |  |
+| 学习 Redis | 学习 | 待办 | 新增事项，用 go 实现 redis 的 mini | [Redis 学习计划](projects/learn-redis/redis.md) |  |
 | 定义计划模板 | 模板设计 | 进行中 | 新增事项，定义计划模版 |  |  |
