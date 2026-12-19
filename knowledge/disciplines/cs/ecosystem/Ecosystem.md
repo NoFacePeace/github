@@ -4,5 +4,6 @@
 
 ## 1. 软件研发与协作
 
+- [Git](git/Git.md)：分布式版本控制、提交历史与分支管理。
 - [GitHub](github/GitHub.md)：代码托管、Issue 跟踪、Pull Request 评审与项目管理。
 - [Jira](jira/Jira.md)：工作项分层、看板、迭代计划和版本跟踪。
